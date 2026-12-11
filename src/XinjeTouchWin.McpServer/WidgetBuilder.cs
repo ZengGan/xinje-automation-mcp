@@ -470,7 +470,7 @@ public static class WidgetBuilder
         int fontSize = GetInt(spec, "fontSize", 13);
         bool bold = GetBool(spec, "bold", false);
         byte alignH = ParseAlignH(GetOptStr(spec, "align") ?? "left");
-        byte maxBytes = (byte)Math.Min(240, wordLen * 2);
+        byte maxBytes = (byte)Math.Min(240, GetInt(spec, "displayBytes", wordLen * 2));
 
         var vrNode = MakeVarRead(enc);
         if (!showBox)
@@ -512,6 +512,7 @@ public static class WidgetBuilder
         int fontSize = GetInt(spec, "fontSize", 13);
         byte alignH = ParseAlignH(GetOptStr(spec, "align") ?? "left");
         byte maxBytes = (byte)Math.Min(240, wordLen * 2);
+        byte dispBytes = (byte)Math.Min(maxBytes, GetInt(spec, "displayBytes", maxBytes));
 
         var hu = TxpContainer.ParseHstyUnit(PrototypeTemplates.StringInputHstyBytes, 0x78, TxpContainer.TxpUnitFlags);
         var ul = hu.FlatUnits;
@@ -562,7 +563,7 @@ public static class WidgetBuilder
             tp.FgColor = fg;
             tp.BgColor = bg;
             tp.LogFont92 = TxpContainer.MakeLogFont(fontSize > 0 ? -fontSize : fontSize, 400, "微软雅黑");
-            tp.NumB3 = new byte[] { 0, maxBytes, trans };
+            tp.NumB3 = new byte[] { 0, dispBytes, trans };
         }
 
         // #24 CUnitActVarRead
@@ -828,7 +829,7 @@ public static class WidgetBuilder
 
         var pendingFixups = new List<(CUnitNode AlterIf, CUnitNode CmpNode, byte OpCode, int StateVal)>();
 
-        foreach (var st in statesEl.EnumerateArray())
+        foreach (var st in statesEl.EnumerateArray().Reverse())
         {
             int stVal = GetInt(st, "value", 0);
             string stText = GetStr(st, "text", stVal.ToString());

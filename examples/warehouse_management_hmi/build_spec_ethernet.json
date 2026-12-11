@@ -1,7 +1,7 @@
 {
-  "projectPath": "examples/warehouse_management_hmi/warehouse_management_hmi_ethernet.txp",
+  "projectPath": "./warehouse_management_hmi_ethernet.txp",
   "panelModel": "TD765",
-  "title": "信捷高级语言仓库管理系统_TD触摸屏工程(网口ModbusTCP)",
+  "title": "信捷高级语言仓库管理系统_TD触摸屏工程",
   "orientation": "horizontal",
   "plcProtocol": "both",
   "defaultPort": "ethernet",
@@ -300,6 +300,7 @@
           "h": 25,
           "address": "D202",
           "wordLength": 11,
+          "displayBytes": 16,
           "allowChinese": true,
           "fontSize": 13
         },
@@ -343,6 +344,7 @@
           "h": 25,
           "address": "D216",
           "wordLength": 13,
+          "displayBytes": 16,
           "allowChinese": false,
           "fontSize": 13
         },
@@ -384,8 +386,9 @@
           "h": 25,
           "address": "D230",
           "wordLength": 13,
+          "displayBytes": 20,
           "allowChinese": false,
-          "fontSize": 12
+          "fontSize": 11
         },
         {
           "type": "label",
@@ -404,6 +407,7 @@
           "h": 25,
           "address": "D265",
           "wordLength": 13,
+          "displayBytes": 16,
           "allowChinese": true,
           "fontSize": 13
         },
@@ -705,6 +709,7 @@
           "h": 48,
           "address": "D404",
           "wordLength": 11,
+          "displayBytes": 10,
           "bgColor": "#FFFFFF",
           "fontSize": 12,
           "align": "center",
@@ -730,8 +735,9 @@
           "h": 48,
           "address": "D418",
           "wordLength": 13,
+          "displayBytes": 14,
           "bgColor": "#FFFFFF",
-          "fontSize": 12
+          "fontSize": 11
         },
         {
           "type": "numeric_display",
@@ -754,8 +760,9 @@
           "h": 48,
           "address": "D432",
           "wordLength": 13,
+          "displayBytes": 20,
           "bgColor": "#FFFFFF",
-          "fontSize": 11
+          "fontSize": 10
         },
         {
           "type": "string_display",
@@ -765,8 +772,9 @@
           "h": 48,
           "address": "D445",
           "wordLength": 13,
+          "displayBytes": 10,
           "bgColor": "#FFFFFF",
-          "fontSize": 12
+          "fontSize": 11
         },
         {
           "type": "numeric_display",
@@ -788,6 +796,7 @@
           "h": 48,
           "address": "D462",
           "wordLength": 11,
+          "displayBytes": 10,
           "bgColor": "#F8FAFC",
           "fontSize": 12,
           "align": "center",
@@ -813,8 +822,9 @@
           "h": 48,
           "address": "D476",
           "wordLength": 13,
+          "displayBytes": 14,
           "bgColor": "#F8FAFC",
-          "fontSize": 12
+          "fontSize": 11
         },
         {
           "type": "numeric_display",
@@ -837,8 +847,9 @@
           "h": 48,
           "address": "D490",
           "wordLength": 13,
+          "displayBytes": 20,
           "bgColor": "#F8FAFC",
-          "fontSize": 11
+          "fontSize": 10
         },
         {
           "type": "string_display",
@@ -848,8 +859,9 @@
           "h": 48,
           "address": "D503",
           "wordLength": 13,
+          "displayBytes": 10,
           "bgColor": "#F8FAFC",
-          "fontSize": 12
+          "fontSize": 11
         },
         {
           "type": "numeric_display",
@@ -871,6 +883,7 @@
           "h": 48,
           "address": "D520",
           "wordLength": 11,
+          "displayBytes": 10,
           "bgColor": "#FFFFFF",
           "fontSize": 12,
           "align": "center",
@@ -896,8 +909,9 @@
           "h": 48,
           "address": "D534",
           "wordLength": 13,
+          "displayBytes": 14,
           "bgColor": "#FFFFFF",
-          "fontSize": 12
+          "fontSize": 11
         },
         {
           "type": "numeric_display",
@@ -920,8 +934,9 @@
           "h": 48,
           "address": "D548",
           "wordLength": 13,
+          "displayBytes": 20,
           "bgColor": "#FFFFFF",
-          "fontSize": 11
+          "fontSize": 10
         },
         {
           "type": "string_display",
@@ -931,8 +946,9 @@
           "h": 48,
           "address": "D561",
           "wordLength": 13,
+          "displayBytes": 10,
           "bgColor": "#FFFFFF",
-          "fontSize": 12
+          "fontSize": 11
         },
         {
           "type": "numeric_display",
@@ -954,6 +970,7 @@
           "h": 48,
           "address": "D578",
           "wordLength": 11,
+          "displayBytes": 10,
           "bgColor": "#F8FAFC",
           "fontSize": 12,
           "align": "center",
@@ -979,8 +996,9 @@
           "h": 48,
           "address": "D592",
           "wordLength": 13,
+          "displayBytes": 14,
           "bgColor": "#F8FAFC",
-          "fontSize": 12
+          "fontSize": 11
         },
         {
           "type": "numeric_display",
@@ -1003,8 +1021,9 @@
           "h": 48,
           "address": "D606",
           "wordLength": 13,
+          "displayBytes": 20,
           "bgColor": "#F8FAFC",
-          "fontSize": 11
+          "fontSize": 10
         },
         {
           "type": "string_display",
@@ -1014,8 +1033,9 @@
           "h": 48,
           "address": "D619",
           "wordLength": 13,
+          "displayBytes": 10,
           "bgColor": "#F8FAFC",
-          "fontSize": 12
+          "fontSize": 11
         },
         {
           "type": "numeric_display",
@@ -1037,6 +1057,7 @@
           "h": 48,
           "address": "D636",
           "wordLength": 11,
+          "displayBytes": 10,
           "bgColor": "#FFFFFF",
           "fontSize": 12,
           "align": "center",
@@ -1062,8 +1083,9 @@
           "h": 48,
           "address": "D650",
           "wordLength": 13,
+          "displayBytes": 14,
           "bgColor": "#FFFFFF",
-          "fontSize": 12
+          "fontSize": 11
         },
         {
           "type": "numeric_display",
@@ -1086,8 +1108,9 @@
           "h": 48,
           "address": "D664",
           "wordLength": 13,
+          "displayBytes": 20,
           "bgColor": "#FFFFFF",
-          "fontSize": 11
+          "fontSize": 10
         },
         {
           "type": "string_display",
@@ -1097,8 +1120,9 @@
           "h": 48,
           "address": "D677",
           "wordLength": 13,
+          "displayBytes": 10,
           "bgColor": "#FFFFFF",
-          "fontSize": 12
+          "fontSize": 11
         }
       ]
     },
@@ -1389,6 +1413,7 @@
           "h": 24,
           "address": "D202",
           "wordLength": 11,
+          "displayBytes": 12,
           "allowChinese": true,
           "fontSize": 12
         },
@@ -1430,6 +1455,7 @@
           "h": 24,
           "address": "D216",
           "wordLength": 13,
+          "displayBytes": 16,
           "allowChinese": false,
           "fontSize": 12
         },
@@ -1470,8 +1496,9 @@
           "h": 24,
           "address": "D230",
           "wordLength": 13,
+          "displayBytes": 20,
           "allowChinese": false,
-          "fontSize": 12
+          "fontSize": 10
         },
         {
           "type": "label",
@@ -1490,8 +1517,9 @@
           "h": 24,
           "address": "D243",
           "wordLength": 13,
+          "displayBytes": 20,
           "allowChinese": false,
-          "fontSize": 12
+          "fontSize": 10
         },
         {
           "type": "label",
@@ -1510,6 +1538,7 @@
           "h": 24,
           "address": "D265",
           "wordLength": 13,
+          "displayBytes": 14,
           "allowChinese": true,
           "fontSize": 12
         },
@@ -1896,6 +1925,7 @@
           "h": 31,
           "address": "D704",
           "wordLength": 11,
+          "displayBytes": 12,
           "bgColor": "#FFFFFF",
           "fontSize": 12,
           "align": "center",
@@ -1921,8 +1951,9 @@
           "h": 31,
           "address": "D718",
           "wordLength": 13,
+          "displayBytes": 16,
           "bgColor": "#FFFFFF",
-          "fontSize": 12
+          "fontSize": 11
         },
         {
           "type": "numeric_display",
@@ -1945,8 +1976,9 @@
           "h": 31,
           "address": "D732",
           "wordLength": 13,
+          "displayBytes": 20,
           "bgColor": "#FFFFFF",
-          "fontSize": 11
+          "fontSize": 10
         },
         {
           "type": "string_display",
@@ -1956,8 +1988,9 @@
           "h": 31,
           "address": "D745",
           "wordLength": 13,
+          "displayBytes": 20,
           "bgColor": "#FFFFFF",
-          "fontSize": 11
+          "fontSize": 10
         },
         {
           "type": "string_display",
@@ -1967,8 +2000,9 @@
           "h": 31,
           "address": "D758",
           "wordLength": 13,
+          "displayBytes": 14,
           "bgColor": "#FFFFFF",
-          "fontSize": 12
+          "fontSize": 11
         },
         {
           "type": "numeric_display",
@@ -1990,6 +2024,7 @@
           "h": 31,
           "address": "D776",
           "wordLength": 11,
+          "displayBytes": 12,
           "bgColor": "#F8FAFC",
           "fontSize": 12,
           "align": "center",
@@ -2015,8 +2050,9 @@
           "h": 31,
           "address": "D790",
           "wordLength": 13,
+          "displayBytes": 16,
           "bgColor": "#F8FAFC",
-          "fontSize": 12
+          "fontSize": 11
         },
         {
           "type": "numeric_display",
@@ -2039,8 +2075,9 @@
           "h": 31,
           "address": "D804",
           "wordLength": 13,
+          "displayBytes": 20,
           "bgColor": "#F8FAFC",
-          "fontSize": 11
+          "fontSize": 10
         },
         {
           "type": "string_display",
@@ -2050,8 +2087,9 @@
           "h": 31,
           "address": "D817",
           "wordLength": 13,
+          "displayBytes": 20,
           "bgColor": "#F8FAFC",
-          "fontSize": 11
+          "fontSize": 10
         },
         {
           "type": "string_display",
@@ -2061,8 +2099,9 @@
           "h": 31,
           "address": "D830",
           "wordLength": 13,
+          "displayBytes": 14,
           "bgColor": "#F8FAFC",
-          "fontSize": 12
+          "fontSize": 11
         },
         {
           "type": "numeric_display",
@@ -2084,6 +2123,7 @@
           "h": 31,
           "address": "D848",
           "wordLength": 11,
+          "displayBytes": 12,
           "bgColor": "#FFFFFF",
           "fontSize": 12,
           "align": "center",
@@ -2109,8 +2149,9 @@
           "h": 31,
           "address": "D862",
           "wordLength": 13,
+          "displayBytes": 16,
           "bgColor": "#FFFFFF",
-          "fontSize": 12
+          "fontSize": 11
         },
         {
           "type": "numeric_display",
@@ -2133,8 +2174,9 @@
           "h": 31,
           "address": "D876",
           "wordLength": 13,
+          "displayBytes": 20,
           "bgColor": "#FFFFFF",
-          "fontSize": 11
+          "fontSize": 10
         },
         {
           "type": "string_display",
@@ -2144,8 +2186,9 @@
           "h": 31,
           "address": "D889",
           "wordLength": 13,
+          "displayBytes": 20,
           "bgColor": "#FFFFFF",
-          "fontSize": 11
+          "fontSize": 10
         },
         {
           "type": "string_display",
@@ -2155,8 +2198,9 @@
           "h": 31,
           "address": "D902",
           "wordLength": 13,
+          "displayBytes": 14,
           "bgColor": "#FFFFFF",
-          "fontSize": 12
+          "fontSize": 11
         },
         {
           "type": "numeric_display",
@@ -2178,6 +2222,7 @@
           "h": 31,
           "address": "D920",
           "wordLength": 11,
+          "displayBytes": 12,
           "bgColor": "#F8FAFC",
           "fontSize": 12,
           "align": "center",
@@ -2203,8 +2248,9 @@
           "h": 31,
           "address": "D934",
           "wordLength": 13,
+          "displayBytes": 16,
           "bgColor": "#F8FAFC",
-          "fontSize": 12
+          "fontSize": 11
         },
         {
           "type": "numeric_display",
@@ -2227,8 +2273,9 @@
           "h": 31,
           "address": "D948",
           "wordLength": 13,
+          "displayBytes": 20,
           "bgColor": "#F8FAFC",
-          "fontSize": 11
+          "fontSize": 10
         },
         {
           "type": "string_display",
@@ -2238,8 +2285,9 @@
           "h": 31,
           "address": "D961",
           "wordLength": 13,
+          "displayBytes": 20,
           "bgColor": "#F8FAFC",
-          "fontSize": 11
+          "fontSize": 10
         },
         {
           "type": "string_display",
@@ -2249,8 +2297,9 @@
           "h": 31,
           "address": "D974",
           "wordLength": 13,
+          "displayBytes": 14,
           "bgColor": "#F8FAFC",
-          "fontSize": 12
+          "fontSize": 11
         },
         {
           "type": "numeric_display",
@@ -2272,6 +2321,7 @@
           "h": 31,
           "address": "D992",
           "wordLength": 11,
+          "displayBytes": 12,
           "bgColor": "#FFFFFF",
           "fontSize": 12,
           "align": "center",
@@ -2297,8 +2347,9 @@
           "h": 31,
           "address": "D1006",
           "wordLength": 13,
+          "displayBytes": 16,
           "bgColor": "#FFFFFF",
-          "fontSize": 12
+          "fontSize": 11
         },
         {
           "type": "numeric_display",
@@ -2321,8 +2372,9 @@
           "h": 31,
           "address": "D1020",
           "wordLength": 13,
+          "displayBytes": 20,
           "bgColor": "#FFFFFF",
-          "fontSize": 11
+          "fontSize": 10
         },
         {
           "type": "string_display",
@@ -2332,8 +2384,9 @@
           "h": 31,
           "address": "D1033",
           "wordLength": 13,
+          "displayBytes": 20,
           "bgColor": "#FFFFFF",
-          "fontSize": 11
+          "fontSize": 10
         },
         {
           "type": "string_display",
@@ -2343,8 +2396,9 @@
           "h": 31,
           "address": "D1046",
           "wordLength": 13,
+          "displayBytes": 14,
           "bgColor": "#FFFFFF",
-          "fontSize": 12
+          "fontSize": 11
         }
       ]
     },
@@ -2626,6 +2680,7 @@
           "h": 25,
           "address": "D216",
           "wordLength": 13,
+          "displayBytes": 16,
           "allowChinese": false,
           "fontSize": 13
         },
@@ -2667,6 +2722,7 @@
           "h": 25,
           "address": "D256",
           "wordLength": 9,
+          "displayBytes": 14,
           "allowChinese": false,
           "fontSize": 13
         },
@@ -2687,6 +2743,7 @@
           "h": 25,
           "address": "D265",
           "wordLength": 13,
+          "displayBytes": 16,
           "allowChinese": true,
           "fontSize": 13
         },
@@ -2966,8 +3023,9 @@
           "h": 48,
           "address": "D1101",
           "wordLength": 13,
+          "displayBytes": 16,
           "bgColor": "#FFFFFF",
-          "fontSize": 12,
+          "fontSize": 11,
           "bold": true
         },
         {
@@ -3014,8 +3072,9 @@
           "h": 48,
           "address": "D1117",
           "wordLength": 9,
+          "displayBytes": 10,
           "bgColor": "#FFFFFF",
-          "fontSize": 12,
+          "fontSize": 11,
           "align": "center"
         },
         {
@@ -3026,8 +3085,9 @@
           "h": 48,
           "address": "D1126",
           "wordLength": 13,
+          "displayBytes": 16,
           "bgColor": "#FFFFFF",
-          "fontSize": 12
+          "fontSize": 11
         },
         {
           "type": "string_display",
@@ -3037,8 +3097,9 @@
           "h": 48,
           "address": "D1140",
           "wordLength": 13,
+          "displayBytes": 16,
           "bgColor": "#F8FAFC",
-          "fontSize": 12,
+          "fontSize": 11,
           "bold": true
         },
         {
@@ -3085,8 +3146,9 @@
           "h": 48,
           "address": "D1156",
           "wordLength": 9,
+          "displayBytes": 10,
           "bgColor": "#F8FAFC",
-          "fontSize": 12,
+          "fontSize": 11,
           "align": "center"
         },
         {
@@ -3097,8 +3159,9 @@
           "h": 48,
           "address": "D1165",
           "wordLength": 13,
+          "displayBytes": 16,
           "bgColor": "#F8FAFC",
-          "fontSize": 12
+          "fontSize": 11
         },
         {
           "type": "string_display",
@@ -3108,8 +3171,9 @@
           "h": 48,
           "address": "D1179",
           "wordLength": 13,
+          "displayBytes": 16,
           "bgColor": "#FFFFFF",
-          "fontSize": 12,
+          "fontSize": 11,
           "bold": true
         },
         {
@@ -3156,8 +3220,9 @@
           "h": 48,
           "address": "D1195",
           "wordLength": 9,
+          "displayBytes": 10,
           "bgColor": "#FFFFFF",
-          "fontSize": 12,
+          "fontSize": 11,
           "align": "center"
         },
         {
@@ -3168,8 +3233,9 @@
           "h": 48,
           "address": "D1204",
           "wordLength": 13,
+          "displayBytes": 16,
           "bgColor": "#FFFFFF",
-          "fontSize": 12
+          "fontSize": 11
         },
         {
           "type": "string_display",
@@ -3179,8 +3245,9 @@
           "h": 48,
           "address": "D1218",
           "wordLength": 13,
+          "displayBytes": 16,
           "bgColor": "#F8FAFC",
-          "fontSize": 12,
+          "fontSize": 11,
           "bold": true
         },
         {
@@ -3227,8 +3294,9 @@
           "h": 48,
           "address": "D1234",
           "wordLength": 9,
+          "displayBytes": 10,
           "bgColor": "#F8FAFC",
-          "fontSize": 12,
+          "fontSize": 11,
           "align": "center"
         },
         {
@@ -3239,8 +3307,9 @@
           "h": 48,
           "address": "D1243",
           "wordLength": 13,
+          "displayBytes": 16,
           "bgColor": "#F8FAFC",
-          "fontSize": 12
+          "fontSize": 11
         },
         {
           "type": "string_display",
@@ -3250,8 +3319,9 @@
           "h": 48,
           "address": "D1257",
           "wordLength": 13,
+          "displayBytes": 16,
           "bgColor": "#FFFFFF",
-          "fontSize": 12,
+          "fontSize": 11,
           "bold": true
         },
         {
@@ -3298,8 +3368,9 @@
           "h": 48,
           "address": "D1273",
           "wordLength": 9,
+          "displayBytes": 10,
           "bgColor": "#FFFFFF",
-          "fontSize": 12,
+          "fontSize": 11,
           "align": "center"
         },
         {
@@ -3310,8 +3381,9 @@
           "h": 48,
           "address": "D1282",
           "wordLength": 13,
+          "displayBytes": 16,
           "bgColor": "#FFFFFF",
-          "fontSize": 12
+          "fontSize": 11
         }
       ]
     },
@@ -3612,6 +3684,7 @@
           "h": 26,
           "address": "D314",
           "wordLength": 11,
+          "displayBytes": 16,
           "allowChinese": true,
           "fontSize": 12
         },
@@ -3653,6 +3726,7 @@
           "h": 26,
           "address": "D328",
           "wordLength": 13,
+          "displayBytes": 16,
           "allowChinese": false,
           "fontSize": 12
         },
@@ -3673,8 +3747,9 @@
           "h": 26,
           "address": "D341",
           "wordLength": 13,
+          "displayBytes": 20,
           "allowChinese": false,
-          "fontSize": 12
+          "fontSize": 11
         },
         {
           "type": "label",
@@ -3693,6 +3768,7 @@
           "h": 26,
           "address": "D354",
           "wordLength": 13,
+          "displayBytes": 16,
           "allowChinese": true,
           "fontSize": 12
         },
@@ -4622,7 +4698,7 @@
           "y": 45,
           "w": 384,
           "h": 387,
-          "title": "通讯联调诊断与功能自检",
+          "title": "客户通讯联调诊断与规格书一键全自检",
           "fillColor": "#FFFFFF",
           "borderColor": "#CBD5E1",
           "headerColor": "#1E3A5F",
@@ -4839,7 +4915,7 @@
           "y": 306,
           "w": 360,
           "h": 40,
-          "label": "一键执行全场景业务功能自检 (CMD=99)",
+          "label": "一键执行需求规格书全场景自检 (CMD=99)",
           "address": "D100",
           "value": 99,
           "fillColor": "#0284C7",

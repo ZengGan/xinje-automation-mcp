@@ -1002,8 +1002,8 @@ public static class TxpContainer
                     FmtB4 = r.Raw(4),
                     Text = r.CStringW(),
                     AlignB2 = r.Raw(2),
-                    FgColor = r.U32(),
                     BgColor = r.U32(),
+                    FgColor = r.U32(),
                     LogFont92 = r.Raw(92),
                     NumB3 = r.Raw(3),
                     Ex9 = Enumerable.Range(0, 9).Select(_ => r.ReadExProp()).ToArray(),
@@ -1374,8 +1374,8 @@ public static class TxpContainer
                 w.Raw(tp.FmtB4);
                 w.CStringW(tp.Text);
                 w.Raw(tp.AlignB2);
-                w.U32(tp.FgColor);
                 w.U32(tp.BgColor);
+                w.U32(tp.FgColor);
                 w.Raw(tp.LogFont92);
                 w.Raw(tp.NumB3);
                 foreach (var ex in tp.Ex9) w.WriteExProp(ex);

@@ -1,6 +1,6 @@
 # 高级语言-仓库管理系统（信捷 TD 系列触摸屏 HMI 画面与联调指南）
 
-本触摸屏工程 [warehouse_management_hmi.txp](file:///F:/tools/industrial-mcp/xinje-touchwin-mcp/examples/warehouse_management_hmi/warehouse_management_hmi.txp) 由开源零 GUI 信捷触摸屏服务 **`xinje-touchwin-mcp`**（`tw_build_project`）直接编译并完成全字节校验生成，与 PLC 工程 [warehouse_management.xdp](file:///F:/tools/industrial-mcp/xinje-xdppro-mcp/examples/warehouse_management/warehouse_management.xdp)（协议 `v1.03`，全结构体字段 16 位字边界严格对齐）无缝配套。
+本触摸屏工程 [warehouse_management_hmi.txp](./warehouse_management_hmi.txp) 由开源零 GUI 信捷触摸屏服务 **`xinje-touchwin-mcp`**（`tw_build_project`）直接编译并完成全字节校验生成，与 PLC 工程 [warehouse_management.xdp](../warehouse_management/warehouse_management.xdp)（协议 `v1.03`，全结构体字段 16 位字边界严格对齐）无缝配套。
 
 ---
 
@@ -8,8 +8,8 @@
 
 - **目标机型**：信捷 **TD 系列 7 寸触摸屏**（TouchWin 标准型号 `TG60\TG765`，分辨率 `800 × 480`，24 位真彩；在 TouchWin 体系中，物理 `TD765` / `TD765-ET` / `TG765S-MT` / `TG765-ET` 统一对应 `TG60\TG765` 模板）。
 - **提供串口版与网口版双工程文件（开箱即用，无需手工改绑端口）**：
-  1. **串口直连版** [warehouse_management_hmi.txp](file:///F:/tools/industrial-mcp/xinje-touchwin-mcp/examples/warehouse_management_hmi/warehouse_management_hmi.txp)：全部控件默认走 **`PLC口`（串口 RS232/RS485，`comIndex = 1`）**，驱动 `xinje_xd`，参数 `19200, 8, Even(偶校验), 1`，PLC 站号 `1`（信捷标准触摸屏串口线插上即通）。
-  2. **以太网直连版** [warehouse_management_hmi_ethernet.txp](file:///F:/tools/industrial-mcp/xinje-touchwin-mcp/examples/warehouse_management_hmi/warehouse_management_hmi_ethernet.txp)：全部控件默认走 **`以太网口`（Modbus TCP，`comIndex = 4`）**，驱动 `xinje_xd_modbustcp`，目标 PLC IP `192.168.6.6`、端口 `502`、站号 `1`（网线直连 `XDH-60T4-E` 或使用 TouchWin 在线模拟联调即插即用）。
+  1. **串口直连版** [warehouse_management_hmi.txp](./warehouse_management_hmi.txp)：全部控件默认走 **`PLC口`（串口 RS232/RS485，`comIndex = 1`）**，驱动 `xinje_xd`，参数 `19200, 8, Even(偶校验), 1`，PLC 站号 `1`（信捷标准触摸屏串口线插上即通）。
+  2. **以太网直连版** [warehouse_management_hmi_ethernet.txp](./warehouse_management_hmi_ethernet.txp)：全部控件默认走 **`以太网口`（Modbus TCP，`comIndex = 4`）**，驱动 `xinje_xd_modbustcp`，目标 PLC IP `192.168.6.6`、端口 `502`、站号 `1`（网线直连 `XDH-60T4-E` 或使用 TouchWin 在线模拟联调即插即用）。
 
 ---
 
