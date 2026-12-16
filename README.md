@@ -27,7 +27,7 @@
 
 ```text
 AI Agent (Antigravity / Claude Code / Codex / Cursor)
- ├── MCP Server 1: xinje-xdppro (19 Tools, stdio JSON-RPC 2.0 + CLI)
+ ├── MCP Server 1: xinje-xdppro (20 Tools, stdio JSON-RPC 2.0 + CLI)
  │     └── XinjeXdp.Worker (net48 x86 isolated domain -> local XDPPro + arm-none-eabi-gcc)
  ├── MCP Server 2: xinje-touchwin (9 Tools, stdio JSON-RPC 2.0 + CLI)
  │     └── TxpContainer + WidgetBuilder (net8.0 -> local TouchWin panel INI & blank templates)
@@ -79,6 +79,10 @@ dotnet build XinjeAutomationMcp.sln -c Release
 }
 ```
 
+### 维护已有工程
+
+新增 [旧工程行注释与离线验证](docs/旧工程行注释与离线验证.md)。仅补分组、步进和 POU 说明时，可用 `xdp_document_ladder` 输出新副本。查看工程中实际保存的软元件注释时，给 `xdp_inspect_project` 或 `xdp_search_project` 传入 `projectCommentsOnly: true`。
+
 ### 终端 CLI 快速验证
 
 ```powershell
@@ -122,9 +126,9 @@ dotnet build XinjeAutomationMcp.sln -c Release
 
 ---
 
-## 全部 MCP 工具清单（共 28 个工具）
+## 全部 MCP 工具清单（共 29 个工具）
 
-### 1. PLC 工具集（`xinje-xdppro`，19 个工具）
+### 1. PLC 工具集（`xinje-xdppro`，20 个工具）
 
 | 工具名 | 功能说明 |
 | :--- | :--- |
@@ -136,9 +140,10 @@ dotnet build XinjeAutomationMcp.sln -c Release
 | `xdp_upsert_global_vars` | 新增或更新全局变量（支持 `keep: true` 掉电保持、`AT &HD` 映射与功能块实例） |
 | `xdp_upsert_c_pou` | 新增或更新 C 语言函数 / 功能块并调用 `arm-none-eabi-gcc` 交叉编译诊断 |
 | `xdp_upsert_st_pou` | 新增或更新 IEC 61131-3 `ST` 函数 / 功能块并执行 `STToC` + `ARM GCC` 双级编译 |
-| `xdp_delete_pou` | 按名称删除用户 POU |
+| `xdp_delete_pou` | 删除前检查名称和可能的直接引用，保存后核对归档并使旧缓存失效 |
+| `xdp_document_ladder` | 对支持的无哈希单 PLC 工程，按 GROUP 序号或 STL 步号补行注释和 POU 说明，在新副本上验证全部模块 |
 | `xdp_read_ladder_il` | 读取图形梯形图为指令表（IL）及网格坐标；`module` 可选 MAIN（默认）/ LAD POU 名 / 模块索引；`ilCode` 含 `;` 行注释 |
-| `xdp_write_ladder_il` | 将多分支信捷指令表原生布局写入图形梯形图（默认 MAIN，`module` 可指定 LAD POU）；`;` 开头行写入 type-25 行注释（可无损往返读出的 IL）；含 `OR`/`ORB`/`ANB`/`MPS`/`MPP`/`TMR` |
+| `xdp_write_ladder_il` | 将多分支信捷指令表原生布局写入图形梯形图（默认 MAIN，`module` 可指定 LAD POU）；`;` 开头行写入 type-25 行注释。相同内容跳过保存，带附加索引的改写会被拒绝。支持 `OR`/`ORB`/`ANB`/`MPS`/`MPP`/`TMR` |
 | `xdp_set_comments` | 批量写入软元件中文注释 |
 | `xdp_compile_project` | 执行全量规则检查、全部 C/ST POU 交叉编译及**全部 LAD 模块**梯形图拓扑检查（返回 `ladderCheck` 与逐模块 `ladderChecks`）；结果含 `workerMs`/`openMs`/`saveMs`/`projectCacheHit` 计时字段 |
 | `xdp_get_project_record` | 读取 PLC1“记录”页（日常工作记录 `comment`、下载信息 `dComment`）与 `prjinfo.xmd` 工程信息（作者/版本/描述/序列号） |
@@ -177,13 +182,13 @@ dotnet build XinjeAutomationMcp.sln -c Release
 ## 回归测试（`tests/`）
 
 ```powershell
-# 1) 自包含回归（自建 fixture 工程，58 项检查，约 3~4 分钟；不会动任何已有工程）
+# 1) 自包含回归（自建 fixture 工程，69 项检查，使用临时工程）
 python tests\xdp_regression.py
-# 2) 已有工程冒烟（复制后测试，原文件不动；11 项检查）
+# 2) 已有工程冒烟（复制后测试，原文件不动，检查数随模块数量变化）
 python tests\xdp_smoke.py --project "D:\proj\设备.xdp"
 ```
 
-覆盖：`read_ladder_il`/`write_ladder_il`（含 `module`、`includeNodes`、`;` 行注释往返与丢失告警、注释夹在 `LD`/`OR` 之间预检）、`patch_ladder_il`（dryRun/应用/次数/多替换/正则/无匹配/POU 模块）、`search_project`（scope/大小写/截断/非法正则）、`upsert_lad_pou`（建→填→overwrite=false→改类型→删→非法名/重名）、`compile_project`（逐模块 `ladderChecks`、破坏模块按名检出）、`inspect_project` 精简/全量、`get/set_project_record` 持久、会话缓存、空 IL 清模块、未知模块报错。详见 `tests/README.md`。**最近一次结果：回归 58/58、冒烟 11/11 通过（2026-12-16，XDPPro 3.8.2，XD5-60T6）。**
+覆盖：`read_ladder_il`/`write_ladder_il`（含 `module`、`includeNodes`、`;` 行注释往返与丢失告警、注释夹在 `LD`/`OR` 之间预检）、`patch_ladder_il`（dryRun/应用/次数/多替换/正则/无匹配/POU 模块）、`search_project`（scope/大小写/截断/非法正则）、`upsert_lad_pou`（建→填→overwrite=false→改类型→删→非法名/重名）、`compile_project`（逐模块 `ladderChecks`、破坏模块按名检出）、`inspect_project` 精简/全量、`get/set_project_record` 持久、会话缓存、空 IL 清模块、未知模块报错。详见 `tests/README.md`。**2026-12-16 在 XDPPro 3.8.2 上验证，自包含回归 69/69 通过。**
 
 ## 验证范围声明
 

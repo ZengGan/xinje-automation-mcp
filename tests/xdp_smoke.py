@@ -13,6 +13,8 @@ Usage:
 """
 import argparse, hashlib, json, pathlib, shutil, subprocess, sys, tempfile
 
+from xdp_session import McpSession
+
 ROOT = pathlib.Path(__file__).resolve().parent
 DEFAULT_EXE = ROOT.parent / 'src' / 'XinjeXdp.McpServer' / 'bin' / 'Release' / 'net8.0' / 'xinje-xdppro-mcp.exe'
 PASS, FAIL, SKIP = [], [], []
@@ -29,6 +31,8 @@ def skip(name, why):
 
 
 def batch(exe, calls, timeout=300):
+    if isinstance(exe, McpSession):
+        return exe.batch(calls, timeout)
     d = pathlib.Path(tempfile.mkdtemp(prefix='xdpsmoke_'))
     f = d / 'calls.json'
     f.write_text(json.dumps(calls, ensure_ascii=False), encoding='utf-8')
@@ -49,12 +53,21 @@ def main():
     ap.add_argument('--project', required=True)
     ap.add_argument('--exe', default=str(DEFAULT_EXE))
     ap.add_argument('--keep', action='store_true')
+    ap.add_argument('--cli-batch', action='store_true', help='Restart the worker for each CLI batch')
     a = ap.parse_args()
     src = pathlib.Path(a.project).resolve()
     exe = pathlib.Path(a.exe).resolve()
     if not src.exists():
         print('project not found:', src)
         return 2
+    if a.cli_batch:
+        return run_checks(a, exe)
+    with McpSession(exe) as session:
+        return run_checks(a, session)
+
+
+def run_checks(a, exe):
+    src = pathlib.Path(a.project).resolve()
     md5 = hashlib.md5(src.read_bytes()).hexdigest()
     tmp = pathlib.Path(tempfile.mkdtemp(prefix='xdpsmoke_work_'))
     W = tmp / src.name
@@ -100,6 +113,7 @@ def main():
     w, _ = get(rows, 'xdp_write_ladder_il')
     rb, _ = get(rows, 'xdp_read_ladder_il')
     c2, _ = get(rows, 'xdp_compile_project')
+    check('S5 identical IL skips save', w.get('ok') and w.get('unchanged') and hashlib.md5(W.read_bytes()).hexdigest() == md5, w.get('error'))
     check('S5 MAIN IL roundtrip identical', rb.get('ilCode') == main_il and rb.get('ladderToIlValid') is True, {'same': rb.get('ilCode') == main_il, 'valid': rb.get('ladderToIlValid')})
     check('S6 row comments preserved on rewrite', (w.get('rowCommentsDropped') or 0) == 0 and (w.get('commentRowCount') or 0) == ncmt,
           {'before': w.get('rowCommentsBefore'), 'after': w.get('commentRowCount'), 'dropped': w.get('rowCommentsDropped'), 'expected': ncmt, 'errs': w.get('errors')})

@@ -63,6 +63,10 @@ $exe = 'D:\AAAprojiect\信捷MCP测试\xinje-automation-mcp\src\XinjeXdp.McpServ
 
 ## 2. 选择正确的修改工具（决策表）
 
+改旧工程前先复制原件。对照归档点表时在 inspect 或 search 传 `projectCommentsOnly: true`，避免把原厂系统注释也算作用户点位。对照 IL 时只忽略独立的行注释，保留 `GROUP;0`、`ANDMEP;1` 等指令末尾的附加索引。原厂转换会丢失这类索引。带索引的整段重排会被拒绝，相同 IL 会返回 `unchanged: true` 并跳过保存。
+
+仅写步进、分组和 POU 说明时优先使用 [xdp_document_ladder](../../docs/旧工程行注释与离线验证.md)。它需要新输出路径，限无 prjhashs.xmd 的单 PLC 压缩梯形图。遇到不支持的工程格式，应保留原件并用原厂编辑器处理。
+
 | 场景 | 用什么 | 关键点 |
 |---|---|---|
 | 改定时器预设/速度/一个地址/一条指令操作数 | **`xdp_patch_ladder_il`** | 支持 plain/regex、每次替换可限 `count`、`dryRun:true` 先看变更行；自动保存并回读校验 |
@@ -141,7 +145,7 @@ $exe = 'D:\AAAprojiect\信捷MCP测试\xinje-automation-mcp\src\XinjeXdp.McpServ
 | 运动 | `DRVI K±99999999 HD1020 HD1022 Y0 Y2` / `DRVA` / `STOP Y0 K0|K1` / `ZRN` | LAD/Main 才支持；ST 不支持 |
 | 步进 | `GROUP` / `GROUPE`、`STL S10` … `STLE`、`SET S11` / `RST S11` | 步进内可 `LD SM0 / 步POU()` |
 | 调用 POU | `LD SM0` / `Motor1()`（或裸名 `Motor1`） | **没有 `CALL`** |
-| 注释 | `;任意文本`（单独一行） | 成为 type-25 行注释；读→写可无损往返 |
+| 注释 | `;任意文本`（单独一行） | 成为 type-25 行注释。写后要复开并比对 |
 
 常见拒绝码与修法：
 

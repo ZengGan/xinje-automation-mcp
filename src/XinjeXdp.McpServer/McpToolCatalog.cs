@@ -52,6 +52,7 @@ public static class McpToolCatalog
                 Schema(new JsonObject
                 {
                     ["projectPath"] = Prop("string", "Absolute path to the .xdp project file to inspect."),
+                    ["projectCommentsOnly"] = Prop("boolean", "Count and sample only saved PLC1 register comments, excluding vendor defaults. Combine with includeRegisterComments to get the map."),
                     ["includeRegisterComments"] = Prop("boolean", "Include the full registerComments map (default false; sample of 40 is returned)."),
                     ["includeLadder"] = Prop("boolean", "Include MAIN Ladder IL (default true)."),
                     ["includeLadderNodes"] = Prop("boolean", "Include mainLadder.nodes coordinates (default false; IL only).")
@@ -194,7 +195,7 @@ public static class McpToolCatalog
             new(
                 "xdp_delete_pou",
                 "delete_pou",
-                "Delete a user POU by name from an .xdp project and save.",
+                "Delete a user POU from a working copy. Reject missing names and potential direct references in PLC1 ladder, POUs, C blocks and global variables. Native save may rewrite unrelated archive entries.",
                 Schema(new JsonObject
                 {
                     ["projectPath"] = Prop("string", "Absolute path to the .xdp project file."),
@@ -204,7 +205,7 @@ public static class McpToolCatalog
             new(
                 "xdp_read_ladder_il",
                 "read_ladder_il",
-                "Read a Ladder program from an .xdp project as Xinje Instruction List (IL) text and graphical node coordinates. Default = MAIN (`梯形图`); pass `module` = LAD POU name (e.g. `Motor1`) or module index to read a LAD Function/FunctionBlock POU. `;`-prefixed lines in `ilCode` are the row comments (type-25) exactly as stored, so read -> edit -> write round-trips row comments losslessly.",
+                "Read a Ladder program from an .xdp project as Xinje Instruction List (IL) text and graphical node coordinates. Default = MAIN (`梯形图`); pass `module` = LAD POU name (e.g. `Motor1`) or module index to read a LAD Function/FunctionBlock POU. `;`-prefixed lines in `ilCode` are the row comments (type-25). Indexed instruction metadata (;N) cannot be rebuilt by full IL writes.",
                 Schema(new JsonObject
                 {
                     ["projectPath"] = Prop("string", "Absolute path to the .xdp project file."),
@@ -215,13 +216,25 @@ public static class McpToolCatalog
             new(
                 "xdp_write_ladder_il",
                 "write_ladder_il",
-                "Write full Xinje Instruction List (IL) code into a graphical Ladder module (default MAIN `梯形图`; pass `module` for a LAD POU such as `Motor1`) of an .xdp project using XDPPro's native multi-branch IL-to-Ladder layout engine. Supports all 607 Xinje instructions and arbitrary parallel/series branch topologies (`LD`, `LDI`, `LDP`, `LDF`, `AND`, `ANI`, `OR`, `ORI`, `ORB`, `ANB`, `MPS`, `MRD`, `MPP`, `LD>=`, `LD<`, `TMR T0 K50 K100`, `CNT`, `MOV`, `OUT`, `SET`, `RST`, and C/ST POU calls). `;text` lines become type-25 row comments (round-trips `xdp_read_ladder_il` output; a literal ASCII comma becomes `^*^` as XDPPro requires; write comments only as standalone lines, not inline). A `;` comment directly before an `OR`/`ORI` line is rejected up-front (it breaks whole-module Ladder->IL). A full rewrite that drops existing row comments returns `rowCommentsDropped` + `rowCommentWarning`; for small edits prefer `xdp_patch_ladder_il`. Note: 2-operand `TMR T0 K50` is auto-normalized to `TMR T0 K50 K100` (100ms timebase; use `K10` for 10ms or `K1` for 1ms).",
+                "Identical IL is a no-op. Rewrites with indexed metadata are blocked to avoid losing it. Write full Xinje Instruction List (IL) code into a graphical Ladder module (default MAIN `梯形图`; pass `module` for a LAD POU such as `Motor1`) of an .xdp project using XDPPro's native multi-branch IL-to-Ladder layout engine. Supports all 607 Xinje instructions and arbitrary parallel/series branch topologies (`LD`, `LDI`, `LDP`, `LDF`, `AND`, `ANI`, `OR`, `ORI`, `ORB`, `ANB`, `MPS`, `MRD`, `MPP`, `LD>=`, `LD<`, `TMR T0 K50 K100`, `CNT`, `MOV`, `OUT`, `SET`, `RST`, and C/ST POU calls). `;text` lines become type-25 row comments (round-trips `xdp_read_ladder_il` output; a literal ASCII comma becomes `^*^` as XDPPro requires; write comments only as standalone lines, not inline). A `;` comment directly before an `OR`/`ORI` line is rejected up-front (it breaks whole-module Ladder->IL). A full rewrite that drops existing row comments returns `rowCommentsDropped` + `rowCommentWarning`; for small edits prefer `xdp_patch_ladder_il`. Note: 2-operand `TMR T0 K50` is auto-normalized to `TMR T0 K50 K100` (100ms timebase; use `K10` for 10ms or `K1` for 1ms).",
                 Schema(new JsonObject
                 {
                     ["projectPath"] = Prop("string", "Absolute path to the .xdp project file."),
                     ["ilCode"] = Prop("string", "Multi-line Xinje IL instructions (supports `OR`, `ORB`, `ANB`, `MPS/MRD/MPP`, `TMR`, `MOV`, POU calls). Prepend `;` lines to attach row comments."),
                     ["module"] = Prop("string", "Optional ladder module: 'MAIN' (default), index ('0','1',...), or LAD module caption/POU name (e.g. 'Motor1').")
                 }, new[] { "projectPath", "ilCode" })
+            ),
+            new(
+                "xdp_document_ladder",
+                "document_ladder",
+                "Add or replace row comments before GROUP or STL labels without rebuilding the ladder. Optionally update POU comments. Validates native IL and compiles a new copy. Only supports single-PLC, un-hashed compressed XDP archives.",
+                Schema(new JsonObject
+                {
+                    ["projectPath"] = Prop("string", "Existing source .xdp. Never overwritten."),
+                    ["outputPath"] = Prop("string", "New .xdp path. Must not exist."),
+                    ["modules"] = Prop("object", "Module (MAIN or caption) -> anchor -> comment. GROUP#1 means first GROUP, S10 means STL S10. Example: { MAIN: { S10: '待机', 'GROUP#1': '初始化' } }."),
+                    ["pouComments"] = Prop("object", "Optional map of existing POU name to description.")
+                }, new[] { "projectPath", "outputPath" })
             ),
             new(
                 "xdp_set_comments",
@@ -297,6 +310,7 @@ public static class McpToolCatalog
                     ["pattern"] = Prop("string", "Text to find; a .NET regex when regex=true."),
                     ["regex"] = Prop("boolean", "Treat pattern as a regular expression (default false = plain substring)."),
                     ["ignoreCase"] = Prop("boolean", "Case-insensitive search (default true)."),
+                    ["projectCommentsOnly"] = Prop("boolean", "Search only saved PLC1 register comments, excluding vendor defaults."),
                     ["scope"] = Prop("string", "'all' (default), 'ladder', 'pou', 'comments', or 'record'."),
                     ["module"] = Prop("string", "Optional ladder module / POU name filter (e.g. 'Motor1')."),
                     ["maxResults"] = Prop("integer", "Cap on returned matches (default 200).")

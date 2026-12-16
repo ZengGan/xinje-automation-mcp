@@ -12,7 +12,7 @@ using System.Web.Script.Serialization;
 
 namespace XinjeXdp.Worker
 {
-    public sealed class XdpEngine : MarshalByRefObject
+    public sealed partial class XdpEngine : MarshalByRefObject
     {
         private static readonly BindingFlags AllFlags =
             BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
@@ -258,6 +258,9 @@ namespace XinjeXdp.Worker
                         break;
                     case "write_ladder_il":
                         result = HandleWriteLadderIl(args);
+                        break;
+                    case "document_ladder":
+                        result = HandleDocumentLadder(args);
                         break;
                     case "set_comments":
                         result = HandleSetComments(args);
@@ -525,7 +528,7 @@ namespace XinjeXdp.Worker
             bool includeRegisterComments = GetBool(args, "includeRegisterComments", false);
             bool includeLadder = GetBool(args, "includeLadder", true);
             bool includeLadderNodes = GetBool(args, "includeLadderNodes", false);
-            bool includeRegisterCommentMap = GetBool(args, "includeRegisterCommentMap", false);
+            bool projectCommentsOnly = GetBool(args, "projectCommentsOnly", false);
             var iecCore = _plcType.GetMethod("GetIECPOUCore", AllFlags).Invoke(plc, null);
             var utm = iecCore.GetType().GetField("JJjVUVmfS9", AllFlags).GetValue(iecCore);
             var pm = iecCore.GetType().GetField("wxEV1KQIRl", AllFlags).GetValue(iecCore);
@@ -685,7 +688,7 @@ namespace XinjeXdp.Worker
                     ladderInfo["nodesOmitted"] = true;
                 }
             }
-            var comments = GetCommentsInternal(plc);
+            var comments = projectCommentsOnly ? ReadProjectComments(projectPath) : GetCommentsInternal(plc);
 
             var result = new Dictionary<string, object>
             {
@@ -701,6 +704,7 @@ namespace XinjeXdp.Worker
                 ["ladModules"] = ListLadderModules(plc),
                 ["record"] = GetPlcRecordInfo(plc),
                 ["projectInfo"] = GetPrjInfoMetaDict(projectPath),
+                ["projectCommentsOnly"] = projectCommentsOnly,
                 ["registerCommentCount"] = comments.Count
             };
             if (includeLadder) result["mainLadder"] = ladderInfo;
@@ -1645,9 +1649,22 @@ namespace XinjeXdp.Worker
             var rootFolder = defaultLib?.GetType().GetField("Tybq4bARhC", AllFlags)?.GetValue(defaultLib);
             var folderPous = rootFolder?.GetType().GetField("FofZ6Exr8g", AllFlags)?.GetValue(rootFolder) as IList;
 
-            RemoveExistingPouByName(pm, libPous, folderPous, name);
-            SyncPlcSymbolTablesToTrans(plc);
-            SaveCurrentProject(projectPath);
+            // Never infer success from DeleteOnePOU (void, also returns for a missing name).
+            var problem = CheckPouRemoval(projectPath, name);
+            if (problem != null) return Err(problem);
+            try
+            {
+                RemoveExistingPouByName(pm, libPous, folderPous, name);
+                SyncPlcSymbolTablesToTrans(plc);
+                SaveCurrentProject(projectPath);
+            }
+            finally
+            {
+                // The saved archive may no longer contain this LAD module while the grid still does.
+                InvalidateProjectCache();
+            }
+            if (HasPouOrModule(projectPath, name))
+                return Err("POU or ladder module still present after save: " + name);
 
             return new Dictionary<string, object>
             {
@@ -1699,19 +1716,16 @@ namespace XinjeXdp.Worker
             string moduleSel = GetStr(args, "module");
 
             var plc = OpenProjectInternal(projectPath);
+            if (ResolveLadderModule(plc, moduleSel, out _, out _) == null)
+                return Err($"Ladder module '{moduleSel}' not found.");
             // Count existing row comments so a full-IL rewrite that drops them is visible, not silent.
-            int beforeComments = 0;
-            try
-            {
-                var before = ReadMainLadderInternal(plc, moduleSel);
-                foreach (var l in (before["ilCode"]?.ToString() ?? "").Split('\n'))
-                    if (l.TrimStart().StartsWith(";")) beforeComments++;
-            }
-            catch { }
-            var res = WriteMainLadderInternal(plc, ilCode, moduleSel);
+            var before = ReadMainLadderInternal(plc, moduleSel);
+            string previous = (string)before["ilCode"];
+            int beforeComments = previous.Split('\n').Count(line => line.TrimStart().StartsWith(";"));
+            var res = WriteExistingLadder(plc, ilCode, moduleSel, before);
             if (Convert.ToBoolean(res["ok"]))
             {
-                SaveCurrentProject(projectPath);
+                if (!res.ContainsKey("unchanged")) SaveCurrentProject(projectPath);
                 res["projectPath"] = projectPath;
                 res["fileSizeBytes"] = new FileInfo(projectPath).Length;
                 int afterComments = 0;
@@ -1849,6 +1863,8 @@ namespace XinjeXdp.Worker
 
                 if (string.IsNullOrWhiteSpace(ilText) && nodes.Count > 0)
                 {
+                    // A best-effort cell listing is diagnostic only, never native verification.
+                    ladderToIlOk = false;
                     var sb = new StringBuilder();
                     int lastRow = -1;
                     foreach (var n in nodes)
@@ -2616,7 +2632,9 @@ namespace XinjeXdp.Worker
             Dictionary<string, object> writeRes = null;
             if (!string.IsNullOrWhiteSpace(ilCode))
             {
-                writeRes = WriteMainLadderInternal(plc, ilCode, name);
+                writeRes = moduleExisted
+                    ? WriteExistingLadder(plc, ilCode, name, ReadMainLadderInternal(plc, name))
+                    : WriteMainLadderInternal(plc, ilCode, name);
                 if (!Convert.ToBoolean(writeRes["ok"]))
                 {
                     return new Dictionary<string, object>
@@ -2627,7 +2645,7 @@ namespace XinjeXdp.Worker
                         ["writeResult"] = writeRes
                     };
                 }
-                SaveCurrentProject(projectPath);
+                if (!writeRes.ContainsKey("unchanged")) SaveCurrentProject(projectPath);
             }
 
             // 3) POU description comment (poulist ExtendInfo/Comment) at ZIP level (engine save keeps other fields).
@@ -2779,7 +2797,8 @@ namespace XinjeXdp.Worker
 
             if (scope == "all" || scope == "comments")
             {
-                var comments = GetCommentsInternal(plc);
+                var comments = GetBool(args, "projectCommentsOnly", false)
+                    ? ReadProjectComments(projectPath) : GetCommentsInternal(plc);
                 foreach (var kv in comments)
                 {
                     if (match(kv.Key) || match(kv.Value)) add("registerComment", "", 0, kv.Key + ":" + kv.Value);
@@ -2920,7 +2939,7 @@ namespace XinjeXdp.Worker
             if (!any) { outDict["message"] = "No replacement matched; nothing changed."; return outDict; }
             if (dryRun) return outDict;
 
-            var w = WriteMainLadderInternal(plc, il, moduleSel);
+            var w = WriteExistingLadder(plc, il, moduleSel, rb);
             outDict["writeResult"] = w;
             if (!Convert.ToBoolean(w["ok"]))
             {
@@ -2928,7 +2947,7 @@ namespace XinjeXdp.Worker
                 outDict["stage"] = "write_ladder_il";
                 return outDict;
             }
-            SaveCurrentProject(projectPath);
+            if (!w.ContainsKey("unchanged")) SaveCurrentProject(projectPath);
             var rb2 = ReadMainLadderInternal(OpenProjectInternal(projectPath), moduleSel);
             outDict["ladderToIlValid"] = rb2["ladderToIlValid"];
             outDict["readbackIl"] = rb2["ilCode"];
@@ -3034,6 +3053,7 @@ namespace XinjeXdp.Worker
             try
             {
                 var mods = ListLadderModules(plc);
+                if (mods.Count == 0) throw new InvalidOperationException("No ladder modules found.");
                 foreach (var modInfo in mods)
                 {
                     string cap = modInfo["caption"]?.ToString() ?? "";
@@ -3052,6 +3072,7 @@ namespace XinjeXdp.Worker
                     }
                     catch (Exception ex)
                     {
+                        modOk = false;
                         modResult = "CheckSkipped: " + ex.Message;
                     }
                     ladderChecks.Add(new Dictionary<string, object>
@@ -3076,8 +3097,8 @@ namespace XinjeXdp.Worker
                     var ladMgr = _plcType.GetField("TevGstPmAt", AllFlags).GetValue(plc);
                     var fullLadChk = ladMgr.GetType().GetMethod("lWrLcL0nqO", AllFlags)?.Invoke(ladMgr, null);
                     var modLadChk = ladMgr.GetType().GetMethod("hvcLze6rht", AllFlags)?.Invoke(ladMgr, new[] { plc });
-                    string s1 = fullLadChk?.ToString() ?? "OK";
-                    string s2 = modLadChk?.ToString() ?? "OK";
+                    string s1 = fullLadChk?.ToString() ?? "MissingFullLadderCheck";
+                    string s2 = modLadChk?.ToString() ?? "MissingModuleLadderCheck";
                     if (s1 != "OK")
                     {
                         ladderCheckResult = s1;
@@ -3092,6 +3113,7 @@ namespace XinjeXdp.Worker
             }
             catch (Exception ex)
             {
+                ladderOk = false;
                 ladderCheckResult = "CheckSkipped: " + ex.Message;
             }
 

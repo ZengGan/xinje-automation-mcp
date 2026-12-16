@@ -11,10 +11,12 @@ Usage:
 Exit code 0 = all checks passed.
 
 Notes:
-- Takes a few minutes: ~10 worker starts x ~10 s each is the dominant cost.
+- Uses one worker by default. Pass --cli-batch to force independent cold starts.
 - Never modifies any existing project; everything happens in a temp dir.
 """
 import argparse, hashlib, json, pathlib, re, shutil, subprocess, sys, tempfile, zipfile
+
+from xdp_session import McpSession
 
 ROOT = pathlib.Path(__file__).resolve().parent
 DEFAULT_EXE = ROOT.parent / 'src' / 'XinjeXdp.McpServer' / 'bin' / 'Release' / 'net8.0' / 'xinje-xdppro-mcp.exe'
@@ -32,6 +34,8 @@ def skip(name, why):
 
 
 def batch(exe, calls, timeout=300):
+    if isinstance(exe, McpSession):
+        return exe.batch(calls, timeout)
     d = pathlib.Path(tempfile.mkdtemp(prefix='xdpreg_'))
     f = d / 'calls.json'
     f.write_text(json.dumps(calls, ensure_ascii=False), encoding='utf-8')
@@ -112,11 +116,19 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--exe', default=str(DEFAULT_EXE))
     ap.add_argument('--keep', action='store_true')
+    ap.add_argument('--cli-batch', action='store_true', help='Restart the worker for each CLI batch')
     a = ap.parse_args()
     exe = pathlib.Path(a.exe).resolve()
     if not exe.exists():
         print('exe not found:', exe)
         return 2
+    if a.cli_batch:
+        return run_checks(a, exe)
+    with McpSession(exe) as session:
+        return run_checks(a, session)
+
+
+def run_checks(a, exe):
     tmpdir = pathlib.Path(tempfile.mkdtemp(prefix='xdpreg_fixture_'))
     W = build_fixture(exe, tmpdir)
     P = str(W)
@@ -158,6 +170,19 @@ def main():
     check('R9 full inspect flags', 'registerComments' in full and 'nodes' in (full.get('mainLadder') or {}) and 'mainLadder' not in nolad,
           {'fullKeys': list(full.keys()), 'noLad': list(nolad.keys())})
 
+    original_bytes = W.read_bytes()
+    rows = batch(exe, [
+        {'tool': 'xdp_delete_pou', 'args': {'projectPath': P, 'name': 'MissingPou'}},
+        {'tool': 'xdp_inspect_project', 'args': {'projectPath': P, 'projectCommentsOnly': True, 'includeRegisterComments': True}},
+        {'tool': 'xdp_search_project', 'args': {'projectPath': P, 'scope': 'comments', 'pattern': 'SM0', 'projectCommentsOnly': True}},
+    ])
+    missing, _ = get(rows, 'xdp_delete_pou')
+    saved, _ = get(rows, 'xdp_inspect_project')
+    search, _ = get(rows, 'xdp_search_project')
+    check('R12 missing POU rejected without save', missing.get('ok') is False and W.read_bytes() == original_bytes, missing)
+    check('R12 saved comments only', saved.get('registerComments') == COMMENTS, saved.get('registerCommentCount'))
+    check('R12 search excludes defaults', search.get('matchCount') == 0, search.get('error'))
+
     # ---------- R1b: MAIN roundtrip ----------
     il = main['ilCode']
     rows = batch(exe, [
@@ -168,6 +193,7 @@ def main():
     w, _ = get(rows, 'xdp_write_ladder_il')
     rb, _ = get(rows, 'xdp_read_ladder_il')
     c2, _ = get(rows, 'xdp_compile_project')
+    check('R12 unchanged IL skips save', w.get('unchanged') and W.read_bytes() == original_bytes)
     check('R1 MAIN roundtrip identical', rb.get('ilCode') == il and rb.get('ladderToIlValid') is True, {'same': rb.get('ilCode') == il, 'valid': rb.get('ladderToIlValid')})
     check('R1 roundtrip keeps row comments', w.get('commentRowCount') == 5 and not w.get('rowCommentsDropped'),
           {'after': w.get('commentRowCount'), 'dropped': w.get('rowCommentsDropped'), 'errors': w.get('errors')})
@@ -297,6 +323,8 @@ def main():
     check('R6 delete LAD POU removes module', dl.get('ok') is True and dl.get('deletedPou') == 'RegPOU', dl)
     check('R6 invalid names rejected', ub.get('ok') is False and un.get('ok') is False and uc.get('ok') is False,
           {'digit': ub.get('error'), 'space': un.get('error'), 'main': uc.get('error')})
+    check('R6 no stale LAD in same session', c5.get('ladderChecks') and not any(
+        x['module'] == 'RegPOU' for x in c5['ladderChecks']), c5.get('ladderChecks'))
     check('R7 compile after delete OK', c5.get('ok') is True and c5.get('ladderCheck') == 'OK' and not any(p['name'] == 'RegPOU' for p in c5.get('pouResults', [])), c5.get('ladderChecks'))
 
     # ---------- R8: record + prjinfo persistence ----------
@@ -330,6 +358,15 @@ def main():
     check('R12 unknown module patch -> error + availableModules', x1.get('error') and len(x1.get('availableModules', [])) == 2, x1.get('error'))
     check('R12 numeric module selector', x2.get('ladderToIlValid') is True and x2.get('moduleCaption') == 'Motor1', x2.get('moduleCaption'))
 
+    # Isolate deliberate corruption and destructive clear checks from the long-lived
+    # fixture session. Some XDPPro builds retain project registrations after creation.
+    if isinstance(exe, McpSession):
+        with McpSession(exe.exe) as fresh:
+            return check_copies(fresh, W, tmpdir, a)
+    return check_copies(exe, W, tmpdir, a)
+
+
+def check_copies(exe, W, tmpdir, a):
     # ---------- R7 negative: build a project whose POU has a comment before an OR row (fixture POU has no OR row) ----------
     # Use a second fixture-level POU to make a genuine OR branch, then break it.
     Wbrk = tmpdir / 'broken.xdp'
@@ -337,7 +374,7 @@ def main():
     rows = batch(exe, [{'tool': 'xdp_upsert_lad_pou', 'args': {'projectPath': str(Wbrk), 'name': 'BreakPOU', 'ilCode': 'LD X0\nOR M10\nOUT M960'}}])
     u, ok = get(rows, 'xdp_upsert_lad_pou')
     if not ok:
-        skip('R7 broken module detected by name', 'could not create BreakPOU: ' + str(u.get('error')))
+        check('R7 broken module detected by name', False, u.get('error'))
     else:
         z = zipfile.ZipFile(Wbrk)
         data = {n: z.read(n) for n in z.namelist()}
@@ -401,6 +438,7 @@ def main():
     check('R11 read cleared module = empty valid', er.get('nodeCount') == 0 and er.get('ladderToIlValid') is True, er)
     check('R11 rewrite after clear', ew.get('ok') is True and ew.get('commentRowCount') == 1 and ec2.get('ladderCheck') == 'OK', ec2.get('ladderCheck'))
 
+    check_documentation(exe, W, tmpdir)
     print(f'\n==== {len(PASS)} passed, {len(FAIL)} failed, {len(SKIP)} skipped ====')
     if FAIL:
         print('FAILED:', FAIL)
@@ -411,6 +449,52 @@ def main():
     else:
         shutil.rmtree(tmpdir, ignore_errors=True)
     return 0 if not FAIL else 1
+
+
+def check_documentation(exe, fixture, directory):
+    # Generate a small legacy-format test project. Never use proprietary project data.
+    src = directory / 'source.xdp'
+    dst = directory / 'documented.xdp'
+    rejected = directory / 'rejected.xdp'
+    with zipfile.ZipFile(fixture) as zin, zipfile.ZipFile(src, 'w', zipfile.ZIP_DEFLATED) as zout:
+        for entry in zin.namelist():
+            if entry == 'prjhashs.xmd':
+                continue
+            data = zin.read(entry)
+            if entry in ('plc1/ladmodules.xmd', 'plc1/ladnodes_instlist.xmd'):
+                data = data.replace(b'0,0,14,GROUP,', b'0,0,14,GROUP;0,', 1)
+                data = data.replace(b'<LadNodesInstExInfoArr />', (
+                    b'<LadNodesInstExInfoArr><InstExInfo><Comment>Group title</Comment>'
+                    b'<IsIgnore>false</IsIgnore><InstNumber>0</InstNumber></InstExInfo></LadNodesInstExInfoArr>'), 1)
+            zout.writestr(entry, data)
+    initial = src.read_bytes()
+    base = {'projectPath': str(src)}
+    doc = {**base, 'outputPath': str(dst), 'modules': {'MAIN': {'GROUP#1': '启动 & 停止'}},
+           'pouComments': {'Motor1': '电机_回零'}}
+    rows = batch(exe, [
+        {'tool': 'xdp_read_ladder_il', 'args': base},
+        {'tool': 'xdp_patch_ladder_il', 'args': {**base, 'replacements': [{'from': 'LD SM0', 'to': 'LD SM1'}]}},
+        {'tool': 'xdp_document_ladder', 'args': {**doc, 'outputPath': str(rejected), 'modules': {'MAIN': {'S987': 'invalid'}}}},
+        {'tool': 'xdp_document_ladder', 'args': doc},
+        {'tool': 'xdp_document_ladder', 'args': doc},
+        {'tool': 'xdp_inspect_project', 'args': {'projectPath': str(dst)}},
+    ])
+    read, _ = get(rows, 'xdp_read_ladder_il')
+    patch, _ = get(rows, 'xdp_patch_ladder_il')
+    bad, _ = get(rows, 'xdp_document_ladder')
+    applied, _ = get(rows, 'xdp_document_ladder', 1)
+    duplicate, _ = get(rows, 'xdp_document_ladder', 2)
+    info, _ = get(rows, 'xdp_inspect_project')
+    check('R13 indexed rewrite rejected', 'GROUP;0' in read.get('ilCode', '') and patch.get('ok') is False
+          and 'metadata' in patch.get('writeResult', {}).get('error', ''), patch.get('writeResult', {}).get('error'))
+    check('R13 invalid anchor leaves no output', bad.get('ok') is False and not rejected.exists(), bad.get('error'))
+    check('R13 source never modified', src.read_bytes() == initial)
+    check('R13 documented copy verified', applied.get('verifiedModules') == 2 and applied.get('updated') == 1, applied.get('error'))
+    check('R13 no overwrite', duplicate.get('ok') is False and dst.exists(), duplicate)
+    check('R13 comments and indexed IL read back',
+          ';启动 & 停止\nGROUP;0' in info.get('mainLadder', {}).get('ilCode', '')
+          and any(p['name'] == 'Motor1' and p['comment'] == '电机_回零' for p in info.get('pous', [])),
+          info.get('error'))
 
 
 if __name__ == '__main__':
