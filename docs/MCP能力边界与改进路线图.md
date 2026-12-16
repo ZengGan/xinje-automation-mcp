@@ -109,7 +109,7 @@ AI Agent / CLI
 - 实测结论：
   - `xdp_compile_project` 会真实校验非 MAIN 的 LAD 模块（把 `Motor1` 里 `DRVI` 改成非法参数后 `ok=false`、`ladderCheck="AllLadNodesCheck"`）。
   - 用 XML 移植的 LAD POU 在后续 MCP 写入（`xdp_write_ladder_il`/`xdp_upsert_global_vars`/`xdp_set_comments`）后**仍然保留**，`pouResults` 返回 `(Motor1, LAD, Function, true)`。
-  - POU 内**可以**注入 type-25 行注释——前提是**只改 `plc1/ladmodules.xmd` 的对应 `<LadModuleInfo>`**（同步更新 `CompressLadNodes` 与 `CompressLines` 行号）；**不要**同时改 `plc1/ladnodes_instlist.xmd`（自建/空白工程里 instlist 只存 MAIN，若把 POU 行写进 instlist 且行号不对，会 `ErrLadderToIlTopology`）。V2.1 实测：`Motor1` 28 条 + `Motor2` 26 条行注释 + MAIN 53 条全部编译 OK（`ladmodules.xmd` 3 个模块、`ladnodes_instlist.xmd` 只 1 个 MAIN 模块）。参考工程 `Motor0~7` 的 LAD 模块没有行注释，属参考程序风格，不是能力限制。
+  - POU 内**可以**注入 type-25 行注释——前提是**只改 `plc1/ladmodules.xmd` 的对应 `<LadModuleInfo>`**（同步更新 `CompressLadNodes` 与 `CompressLines` 行号）；**不要**同时改 `plc1/ladnodes_instlist.xmd`（自建/空白工程里 instlist 只存 MAIN，若把 POU 行写进 instlist 且行号不对，会 `ErrLadderToIlTopology`）。V2.1.0 实测：`Motor1` 26 条 + `Motor2` 26 条行注释 + MAIN 53 条全部编译 OK（`ladmodules.xmd` 3 个模块、`ladnodes_instlist.xmd` 只 1 个 MAIN 模块）。原 `Motor1` 有 28 条，其中 2 条插在 `LD` 行与 `OR` 并联支路行之间导致模块 LadderToIL 失败，已删除并把支路说明并入上一行（2026-12-16 修正）。参考工程 `Motor0~7` 的 LAD 模块没有行注释，属参考程序风格，不是能力限制。
   - POU 内 `ResultCode` 保持空；XDPPro 打开/编译时按梯形图模块重新生成（参考工程存有编译后 asm，MCP 路径不写 asm 也能过编译）。
 - 边界：无参数化 LAD FB；无 LAD POU 一键创建；POU 内部注释用 type-25 行注释（可由 `write_ladder_il(module=...)` 写入，注意不要夹在 `LD`/`OR` 之间）。
 
@@ -168,7 +168,7 @@ AI Agent / CLI
 ## 4. 本次（自动盖筒 V2.1）实测新增证据
 
 1. `Motor1`/`Motor2` 两个 LAD Function POU 通过 XML 移植建立；MAIN 以 `LD SM0 / Motor1()`、`Motor2()` 调用；`xdp_compile_project` 返回 `ok=true, ladderCheck=OK, pouResults=[Motor1 LAD true, Motor2 LAD true]`。
-2. type-25 行注释注入：**只改 `ladmodules.xmd`**（MAIN 53 条 + Motor1 28 + Motor2 26 均编译 OK）；若同时改 `ladnodes_instlist.xmd` 的 POU 模块行（自建工程 instlist 只有 MAIN）→ `ErrLadderToIlTopology`。参考工程 Motor0~7 LAD 模块没有行注释，但注入可行。
+2. type-25 行注释：可用 `xdp_write_ladder_il(module=...)` 的 `;` 行写入，或 ZIP 注入（**只改 `ladmodules.xmd`**）；MAIN 53 条 + Motor1 26 + Motor2 26 均编译 OK；若同时改 `ladnodes_instlist.xmd` 的 POU 模块行 → `ErrLadderToIlTopology`。注意：行注释不可夹在 `LD` 与 `OR` 并联支路行之间（原 Motor1 的 2 条已因此删除）。
 3. 破坏 `Motor1` 内 `DRVI` 操作数 → 编译 `ok=false, ladderCheck=AllLadNodesCheck`，证明非 MAIN LAD 模块被真实校验。
 4. `xdp_write_ladder_il` 写入 MAIN 不清除已存在的 POU 模块与 POUList 条目。
 5. `xdp_write_ladder_il` 后 `xdp_read_ladder_il` 回读 602 节点/652 行；MAIN 标题注释注入 53 条成功。
