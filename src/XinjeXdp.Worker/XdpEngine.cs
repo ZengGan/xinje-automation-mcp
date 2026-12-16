@@ -1666,6 +1666,20 @@ namespace XinjeXdp.Worker
             string moduleSel = GetStr(args, "module");
             bool includeNodes = GetBool(args, "includeNodes", true);
             var plc = OpenProjectInternal(projectPath);
+            if (!string.IsNullOrWhiteSpace(moduleSel))
+            {
+                int midx; string mcap;
+                if (ResolveLadderModule(plc, moduleSel, out midx, out mcap) == null)
+                {
+                    var mods = ListLadderModules(plc);
+                    return new Dictionary<string, object>
+                    {
+                        ["ok"] = false,
+                        ["error"] = $"Ladder module '{moduleSel}' not found.",
+                        ["availableModules"] = mods
+                    };
+                }
+            }
             var info = ReadMainLadderInternal(plc, moduleSel);
             info["ok"] = true;
             info["projectPath"] = projectPath;
@@ -2023,14 +2037,23 @@ namespace XinjeXdp.Worker
             var errors = new List<string>();
             if (normalizedLines.Count == 0)
             {
+                // Empty IL = clear the module; clear the grid so a stale program cannot remain.
+                int prevRows0 = Convert.ToInt32(grid0.GetType().GetField("z9vM6L9RNKj", AllFlags)?.GetValue(grid0) ?? 1);
+                var setRows0 = grid0.GetType().GetMethod("YGGM6Foqv64", AllFlags);
+                var setNode0 = grid0.GetType().GetMethod("JMOM84ICMhA", AllFlags);
+                setRows0?.Invoke(grid0, new object[] { 1 });
                 return new Dictionary<string, object>
                 {
                     ["ok"] = true,
+                    ["module"] = string.IsNullOrWhiteSpace(moduleSelector) ? "MAIN" : moduleSelector,
+                    ["moduleCaption"] = moduleCaption,
+                    ["commentRowCount"] = 0,
                     ["instructionCount"] = 0,
                     ["placedNodeCount"] = 0,
                     ["placedNodes"] = new List<Dictionary<string, object>>(),
                     ["readbackIl"] = "",
-                    ["errors"] = errors
+                    ["errors"] = errors,
+                    ["note"] = "Empty IL: module cleared to an empty ladder (1 blank row)."
                 };
             }
 
@@ -2427,6 +2450,16 @@ namespace XinjeXdp.Worker
         // =====================================================================
         private static readonly Regex IdTagRx = new Regex(@"<ID>\s*(\d+)\s*</ID>", RegexOptions.Compiled);
 
+        private static string ReadZipText(ZipArchive za, string entryName)
+        {
+            // On .NET Framework ZipArchiveEntry.FullName may use '\\' separators, so match normalized names.
+            string want = entryName.Replace('\\', '/');
+            var e = za.Entries.FirstOrDefault(x => string.Equals(x.FullName.Replace('\\', '/'), want, StringComparison.OrdinalIgnoreCase));
+            if (e == null) return "";
+            using (var sr = new StreamReader(e.Open(), Encoding.UTF8))
+                return sr.ReadToEnd();
+        }
+
         private string PatchZipXml(string projectPath, Func<Dictionary<string, byte[]>, bool> mutate)
         {
             var entries = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
@@ -2470,9 +2503,55 @@ namespace XinjeXdp.Worker
             // Validate name characters (avoid XML/tag breakage)
             if (name.IndexOfAny(new[] { '<', '>', '&', '"', '\'', ' ', '\t', '\r', '\n' }) >= 0)
                 return Err("POU name must not contain whitespace or XML special characters.");
+            if (name.Length > 60)
+                return Err("POU name is too long (max 60 characters).");
+            if (char.IsDigit(name[0]))
+                return Err("POU name must not start with a digit.");
 
             bool moduleExisted = false;
             var createInfo = new Dictionary<string, object>();
+
+            // Pre-check existing archive state so name conflicts and overwrite=false produce clean errors
+            // instead of silently doing nothing or rewriting IL of a different entity.
+            {
+                bool hasModule0, hasPou0;
+                using (var za = ZipFile.OpenRead(projectPath))
+                {
+                    string lm0 = ReadZipText(za, "plc1/ladmodules.xmd");
+                    string pl0 = ReadZipText(za, "plc1/poulist.xmd");
+                    hasModule0 = Regex.IsMatch(lm0, "<Caption>" + Regex.Escape(name) + "</Caption>");
+                    hasPou0 = Regex.IsMatch(pl0, "<Name>" + Regex.Escape(name) + "</Name>");
+                }
+                if (hasModule0 && !hasPou0)
+                {
+                    // Caption exists as a plain ladder module (e.g. MAIN '梯形图') without a POU entry:
+                    // registering a POU with that name would alias an unrelated module.
+                    return new Dictionary<string, object>
+                    {
+                        ["ok"] = false,
+                        ["error"] = $"A ladder module named '{name}' already exists but is not registered as a POU (e.g. MAIN '梯形图'). Choose another name.",
+                        ["moduleExists"] = true,
+                        ["pouExists"] = false
+                    };
+                }
+                if (hasPou0 && !hasModule0)
+                {
+                    // POU entry exists but its ladder module is missing: creating the module is a repair, allowed.
+                }
+                else if (hasModule0 && hasPou0)
+                {
+                    moduleExisted = true;
+                    if (!overwrite)
+                    {
+                        return new Dictionary<string, object>
+                        {
+                            ["ok"] = false,
+                            ["error"] = $"POU '{name}' already exists. Pass overwrite=true to update it, or choose another name.",
+                            ["existed"] = true
+                        };
+                    }
+                }
+            }
 
             // 1) If the ladder module does not exist yet, append an empty LadModuleInfo + POUInfo at ZIP level.
             PatchZipXml(projectPath, entries =>
@@ -2600,10 +2679,26 @@ namespace XinjeXdp.Worker
             int maxResults = GetInt(args, "maxResults", 200);
             if (maxResults <= 0) maxResults = 200;
 
+            string[] validScopes = { "all", "ladder", "pou", "comments", "record" };
+            if (Array.IndexOf(validScopes, scope) < 0)
+                return new Dictionary<string, object>
+                {
+                    ["ok"] = false,
+                    ["error"] = $"Invalid scope '{scope}'. Use one of: {string.Join(", ", validScopes)}."
+                };
             Regex rx = null;
             if (useRegex)
             {
-                rx = new Regex(pattern, RegexOptions.Compiled | (ignoreCase ? RegexOptions.IgnoreCase : RegexOptions.None));
+                try { rx = new Regex(pattern, RegexOptions.Compiled | (ignoreCase ? RegexOptions.IgnoreCase : RegexOptions.None)); }
+                catch (ArgumentException arx)
+                {
+                    return new Dictionary<string, object>
+                    {
+                        ["ok"] = false,
+                        ["error"] = "Invalid regex pattern: " + arx.Message,
+                        ["hint"] = "Escape regex metacharacters or use regex=false for plain substring search."
+                    };
+                }
             }
             Func<string, bool> match = s =>
             {
@@ -2729,6 +2824,20 @@ namespace XinjeXdp.Worker
                 return Err("Provide 'replacements': [{from, to, regex?, count?}] (count=0/omitted means all).");
 
             var plc = OpenProjectInternal(projectPath);
+            if (!string.IsNullOrWhiteSpace(moduleSel))
+            {
+                int midx; string mcap;
+                if (ResolveLadderModule(plc, moduleSel, out midx, out mcap) == null)
+                {
+                    var mods0 = ListLadderModules(plc);
+                    return new Dictionary<string, object>
+                    {
+                        ["ok"] = false,
+                        ["error"] = $"Ladder module '{moduleSel}' not found.",
+                        ["availableModules"] = mods0
+                    };
+                }
+            }
             var rb = ReadMainLadderInternal(plc, moduleSel);
             string il = rb["ilCode"]?.ToString() ?? "";
             string cap = rb["moduleCaption"]?.ToString() ?? "MAIN";
@@ -2748,7 +2857,17 @@ namespace XinjeXdp.Worker
                 string updated = il;
                 if (isRx)
                 {
-                    var rx = new Regex(from, RegexOptions.Multiline);
+                    Regex rx;
+                    try { rx = new Regex(from, RegexOptions.Multiline); }
+                    catch (ArgumentException arx)
+                    {
+                        return new Dictionary<string, object>
+                        {
+                            ["ok"] = false,
+                            ["error"] = "Invalid regex in replacement 'from': " + arx.Message,
+                            ["replacements"] = report
+                        };
+                    }
                     updated = limit > 0 ? rx.Replace(il, to, limit) : rx.Replace(il, to);
                     hits = rx.Matches(il).Count;
                     if (limit > 0 && hits > limit) hits = limit;
