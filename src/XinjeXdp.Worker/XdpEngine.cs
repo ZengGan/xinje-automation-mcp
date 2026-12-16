@@ -45,6 +45,16 @@ namespace XinjeXdp.Worker
 
         private readonly StringBuilder _captureSb = new StringBuilder();
         private StringWriter _captureWriter;
+        private long _lastOpenMs;
+
+        // In-session project cache: avoids ~2.2s re-extract + native Open for consecutive calls on
+        // the same, unmodified archive (e.g. patch -> compile -> readback in one batch).
+        private object _cachedPlc;
+        private string _cachedPath;
+        private long _cachedLength;
+        private long _cachedWriteTicks;
+        private bool _cacheHit;
+        private long _lastSaveMs;
 
         // Infinite Remoting lease for long-running persistent MCP sessions
         public override object InitializeLifetimeService() => null;
@@ -209,6 +219,10 @@ namespace XinjeXdp.Worker
                 string action = GetStr(req, "action");
                 var args = GetDict(req, "args");
 
+                _lastOpenMs = 0;
+                _lastSaveMs = 0;
+                _cacheHit = false;
+                var actionSw = Stopwatch.StartNew();
                 Dictionary<string, object> result;
                 switch (action)
                 {
@@ -260,11 +274,28 @@ namespace XinjeXdp.Worker
                     case "set_project_record":
                         result = HandleSetProjectRecord(args);
                         break;
+                    case "upsert_lad_pou":
+                        result = HandleUpsertLadPou(args);
+                        break;
+                    case "search_project":
+                        result = HandleSearchProject(args);
+                        break;
+                    case "patch_ladder_il":
+                        result = HandlePatchLadderIl(args);
+                        break;
                     default:
                         result = Err("Unknown action: " + action);
                         break;
                 }
 
+                actionSw.Stop();
+                if (result != null)
+                {
+                    result["workerMs"] = actionSw.ElapsedMilliseconds;
+                    if (_lastOpenMs > 0) result["openMs"] = _lastOpenMs;
+                    if (_lastSaveMs > 0) result["saveMs"] = _lastSaveMs;
+                    if (_cacheHit) result["projectCacheHit"] = true;
+                }
                 return ser.Serialize(result);
             }
             catch (Exception ex)
@@ -455,6 +486,7 @@ namespace XinjeXdp.Worker
             // A newly created project starts with fresh prjinfo meta (do not carry over another project's fields).
             _prjMeta.Clear();
             _prjMetaPath = null;
+            InvalidateProjectCache();
 
             // Create fresh PLC1, switch to targetSel, save seed, and reopen via official Open() pipeline
             var freshPlc = CreateFreshPlcForEntry(targetSel);
@@ -483,11 +515,17 @@ namespace XinjeXdp.Worker
         {
             string projectPath = RequireExistingPath(args, "projectPath");
             var plc = OpenProjectInternal(projectPath);
-            return BuildProjectInspection(plc, projectPath);
+            return BuildProjectInspection(plc, projectPath, args);
         }
 
-        private Dictionary<string, object> BuildProjectInspection(object plc, string projectPath)
+        private Dictionary<string, object> BuildProjectInspection(object plc, string projectPath, Dictionary<string, object> args = null)
         {
+            // Output-size control (inspect can be ~290 KB: registerComments 6543 entries + 602 ladder nodes).
+            // Defaults: full ladder IL + nodes, but omit the long register-comment map unless requested.
+            bool includeRegisterComments = GetBool(args, "includeRegisterComments", false);
+            bool includeLadder = GetBool(args, "includeLadder", true);
+            bool includeLadderNodes = GetBool(args, "includeLadderNodes", false);
+            bool includeRegisterCommentMap = GetBool(args, "includeRegisterCommentMap", false);
             var iecCore = _plcType.GetMethod("GetIECPOUCore", AllFlags).Invoke(plc, null);
             var utm = iecCore.GetType().GetField("JJjVUVmfS9", AllFlags).GetValue(iecCore);
             var pm = iecCore.GetType().GetField("wxEV1KQIRl", AllFlags).GetValue(iecCore);
@@ -636,10 +674,20 @@ namespace XinjeXdp.Worker
                 }
             }
 
-            var ladderInfo = ReadMainLadderInternal(plc);
+            Dictionary<string, object> ladderInfo = null;
+            if (includeLadder)
+            {
+                ladderInfo = ReadMainLadderInternal(plc);
+                if (!includeLadderNodes)
+                {
+                    ladderInfo = new Dictionary<string, object>(ladderInfo);
+                    ladderInfo.Remove("nodes");
+                    ladderInfo["nodesOmitted"] = true;
+                }
+            }
             var comments = GetCommentsInternal(plc);
 
-            return new Dictionary<string, object>
+            var result = new Dictionary<string, object>
             {
                 ["ok"] = true,
                 ["projectPath"] = projectPath,
@@ -650,13 +698,31 @@ namespace XinjeXdp.Worker
                 ["globalVarTables"] = gvtsOut,
                 ["pouCount"] = pousOut.Count,
                 ["pous"] = pousOut,
-                ["mainLadder"] = ladderInfo,
                 ["ladModules"] = ListLadderModules(plc),
                 ["record"] = GetPlcRecordInfo(plc),
                 ["projectInfo"] = GetPrjInfoMetaDict(projectPath),
-                ["registerCommentCount"] = comments.Count,
-                ["registerComments"] = comments
+                ["registerCommentCount"] = comments.Count
             };
+            if (includeLadder) result["mainLadder"] = ladderInfo;
+            if (includeRegisterComments)
+            {
+                result["registerComments"] = comments;
+                result["registerCommentMap"] = true;
+            }
+            else
+            {
+                // Compact sample (first 40) so the caller can see the comment style without the 180 KB map.
+                var sample = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in comments.Take(40)) sample[kv.Key] = kv.Value;
+                result["registerCommentSample"] = sample;
+                result["registerCommentsOmitted"] = comments.Count > 0 ? comments.Count : 0;
+            }
+            result["hints"] = new Dictionary<string, object>
+            {
+                ["bigFieldsOmitted"] = !includeRegisterComments ? "registerComments(map); pass includeRegisterComments=true to include" : "",
+                ["mainLadderNodesOmitted"] = includeLadder && !includeLadderNodes ? "mainLadder.nodes; pass includeLadderNodes=true" : ""
+            };
+            return result;
         }
 
         // =====================================================================
@@ -1598,11 +1664,17 @@ namespace XinjeXdp.Worker
         {
             string projectPath = RequireExistingPath(args, "projectPath");
             string moduleSel = GetStr(args, "module");
+            bool includeNodes = GetBool(args, "includeNodes", true);
             var plc = OpenProjectInternal(projectPath);
             var info = ReadMainLadderInternal(plc, moduleSel);
             info["ok"] = true;
             info["projectPath"] = projectPath;
             info["module"] = string.IsNullOrEmpty(moduleSel) ? "MAIN" : moduleSel;
+            if (!includeNodes)
+            {
+                info.Remove("nodes");
+                info["nodesOmitted"] = true;
+            }
             return info;
         }
 
@@ -1613,12 +1685,33 @@ namespace XinjeXdp.Worker
             string moduleSel = GetStr(args, "module");
 
             var plc = OpenProjectInternal(projectPath);
+            // Count existing row comments so a full-IL rewrite that drops them is visible, not silent.
+            int beforeComments = 0;
+            try
+            {
+                var before = ReadMainLadderInternal(plc, moduleSel);
+                foreach (var l in (before["ilCode"]?.ToString() ?? "").Split('\n'))
+                    if (l.TrimStart().StartsWith(";")) beforeComments++;
+            }
+            catch { }
             var res = WriteMainLadderInternal(plc, ilCode, moduleSel);
             if (Convert.ToBoolean(res["ok"]))
             {
                 SaveCurrentProject(projectPath);
                 res["projectPath"] = projectPath;
                 res["fileSizeBytes"] = new FileInfo(projectPath).Length;
+                int afterComments = 0;
+                int.TryParse(Convert.ToString(res["commentRowCount"] ?? "0"), out afterComments);
+                res["rowCommentsBefore"] = beforeComments;
+                res["rowCommentsAfter"] = afterComments;
+                if (beforeComments > afterComments)
+                {
+                    res["rowCommentsDropped"] = beforeComments - afterComments;
+                    res["rowCommentWarning"] = "This full-IL rewrite dropped " + (beforeComments - afterComments) +
+                        " existing row comment(s) in the target module. Row comments are positional (type-25): " +
+                        "read the module first (xdp_read_ladder_il), edit the returned ilCode (keep its ';' lines) and write it back, " +
+                        "or use xdp_patch_ladder_il for targeted edits.";
+                }
             }
             return res;
         }
@@ -1938,6 +2031,29 @@ namespace XinjeXdp.Worker
                     ["placedNodes"] = new List<Dictionary<string, object>>(),
                     ["readbackIl"] = "",
                     ["errors"] = errors
+                };
+            }
+
+            // Guard: a row-comment directly before an OR/ORI branch line breaks native Ladder->IL
+            // conversion for the whole module (ErrLadderToIlTopology). Move such comments or reject early.
+            var guardErrors = new List<string>();
+            for (int gi = 0; gi < normalizedLines.Count - 1; gi++)
+            {
+                string gcur = normalizedLines[gi];
+                if (!gcur.StartsWith(";")) continue;
+                string gnext = normalizedLines[gi + 1];
+                if (StartsWithOp(gnext, "OR") || StartsWithOp(gnext, "ORI"))
+                {
+                    guardErrors.Add($"IL row {gi + 1} ('{gcur}'): a row comment must not sit directly before a parallel-branch line ('{gnext}'); move the comment before the first LD line of the rung, or merge it into that line's comment.");
+                }
+            }
+            if (guardErrors.Count > 0)
+            {
+                return new Dictionary<string, object>
+                {
+                    ["ok"] = false,
+                    ["errors"] = guardErrors,
+                    ["hint"] = "Row comments (type-25) may not be placed between an LD row and its OR/ORI parallel branch; see docs/MCP使用注意事项与效率复盘.md MCP-018."
                 };
             }
 
@@ -2295,7 +2411,7 @@ namespace XinjeXdp.Worker
                 return Err("Provide at least one of: comment, dComment, appendComment, appendDComment, projectAuthor, projectVersion, projectDesc, projectSerial, plcProjectMesVersion.");
             }
 
-            var plc2 = OpenProjectInternal(projectPath);
+            var plc2 = OpenProjectInternal(projectPath, forceReload: true);
             return new Dictionary<string, object>
             {
                 ["ok"] = true,
@@ -2304,6 +2420,400 @@ namespace XinjeXdp.Worker
                 ["record"] = GetPlcRecordInfo(plc2),
                 ["projectInfo"] = GetPrjInfoMetaDict(projectPath)
             };
+        }
+
+        // =====================================================================
+        // 11C. LAD POU CREATION / SEARCH / PATCH (fast program editing helpers)
+        // =====================================================================
+        private static readonly Regex IdTagRx = new Regex(@"<ID>\s*(\d+)\s*</ID>", RegexOptions.Compiled);
+
+        private string PatchZipXml(string projectPath, Func<Dictionary<string, byte[]>, bool> mutate)
+        {
+            var entries = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+            using (var za = ZipFile.OpenRead(projectPath))
+            {
+                foreach (var e in za.Entries)
+                {
+                    using (var ms = new MemoryStream())
+                    {
+                        using (var s = e.Open()) s.CopyTo(ms);
+                        // Normalize archive separators: .NET Framework may surface '\' in FullName on Windows.
+                        entries[e.FullName.Replace('\\', '/')] = ms.ToArray();
+                    }
+                }
+            }
+            if (!mutate(entries)) return null;
+            string tmp = projectPath + ".xmlpatch.tmp";
+            using (var zo = ZipFile.Open(tmp, ZipArchiveMode.Create))
+            {
+                foreach (var kv in entries)
+                {
+                    var e = zo.CreateEntry(kv.Key, CompressionLevel.Optimal);
+                    using (var s = e.Open()) s.Write(kv.Value, 0, kv.Value.Length);
+                }
+            }
+            File.Copy(tmp, projectPath, true);
+            try { File.Delete(tmp); } catch { }
+            return projectPath;
+        }
+
+        private Dictionary<string, object> HandleUpsertLadPou(Dictionary<string, object> args)
+        {
+            string projectPath = RequireExistingPath(args, "projectPath");
+            string name = GetStr(args, "name")?.Trim();
+            if (string.IsNullOrEmpty(name)) return Err("Missing POU 'name'.");
+            string ilCode = GetStr(args, "ilCode");
+            string pouType = GetStr(args, "pouType") ?? "Function";
+            string comment = GetStr(args, "comment");
+            bool overwrite = GetBool(args, "overwrite", true);
+
+            // Validate name characters (avoid XML/tag breakage)
+            if (name.IndexOfAny(new[] { '<', '>', '&', '"', '\'', ' ', '\t', '\r', '\n' }) >= 0)
+                return Err("POU name must not contain whitespace or XML special characters.");
+
+            bool moduleExisted = false;
+            var createInfo = new Dictionary<string, object>();
+
+            // 1) If the ladder module does not exist yet, append an empty LadModuleInfo + POUInfo at ZIP level.
+            PatchZipXml(projectPath, entries =>
+            {
+                string lm = Encoding.UTF8.GetString(entries["plc1/ladmodules.xmd"]);
+                string pl = Encoding.UTF8.GetString(entries["plc1/poulist.xmd"]);
+                bool hasModule = Regex.IsMatch(lm, "<Caption>" + Regex.Escape(name) + "</Caption>");
+                bool hasPou = Regex.IsMatch(pl, "<Name>" + Regex.Escape(name) + "</Name>");
+                moduleExisted = hasModule && hasPou;
+                if (moduleExisted) return false;
+                if (!overwrite && hasPou) return false;
+
+                int nextId = 1;
+                foreach (Match m in IdTagRx.Matches(lm)) { int v; if (int.TryParse(m.Groups[1].Value, out v) && v >= nextId) nextId = v + 1; }
+                foreach (Match m in IdTagRx.Matches(pl)) { int v; if (int.TryParse(m.Groups[1].Value, out v) && v >= nextId) nextId = v + 1; }
+
+                if (!hasModule)
+                {
+                    var mm = Regex.Match(lm, @"<LadModuleInfo>.*?</LadModuleInfo>", RegexOptions.Singleline);
+                    if (!mm.Success) { createInfo["error"] = "No LadModuleInfo template found (project has no ladder modules)."; return false; }
+                    string blk = mm.Value;
+                    blk = Regex.Replace(blk, @"<ID>\s*\d+\s*</ID>", "<ID>" + nextId + "</ID>", RegexOptions.Singleline);
+                    blk = Regex.Replace(blk, @"<Caption>.*?</Caption>", "<Caption>" + name + "</Caption>", RegexOptions.Singleline);
+                    blk = Regex.Replace(blk, @"<CompressLadNodes>.*?</CompressLadNodes>|<CompressLadNodes\s*/>", "<CompressLadNodes />", RegexOptions.Singleline);
+                    blk = Regex.Replace(blk, @"<CompressLines>.*?</CompressLines>|<CompressLines\s*/>", "<CompressLines />", RegexOptions.Singleline);
+                    blk = Regex.Replace(blk, @"<LadNodesInstExInfoArr>.*?</LadNodesInstExInfoArr>|<LadNodesInstExInfoArr\s*/>", "<LadNodesInstExInfoArr />", RegexOptions.Singleline);
+                    blk = Regex.Replace(blk, @"<InstDataZoneList>.*?</InstDataZoneList>|<InstDataZoneList\s*/>", "<InstDataZoneList />", RegexOptions.Singleline);
+                    lm = lm.Replace("  </LadModuleInfos>", blk + "\r\n  </LadModuleInfos>");
+                    entries["plc1/ladmodules.xmd"] = Encoding.UTF8.GetBytes(lm);
+                    createInfo["moduleAdded"] = true;
+                }
+                if (!hasPou)
+                {
+                    var pm = Regex.Match(pl, @"<POUInfo>.*?</POUInfo>", RegexOptions.Singleline);
+                    string blk;
+                    if (pm.Success)
+                    {
+                        blk = pm.Value;
+                        blk = Regex.Replace(blk, @"<Name>.*?</Name>", "<Name>" + name + "</Name>", RegexOptions.Singleline);
+                        blk = Regex.Replace(blk, @"<ID>\s*\d+\s*</ID>", "<ID>" + nextId + "</ID>", RegexOptions.Singleline);
+                        blk = Regex.Replace(blk, @"<Type>.*?</Type>", "<Type>" + pouType + "</Type>", RegexOptions.Singleline);
+                        blk = Regex.Replace(blk, @"<Language>.*?</Language>", "<Language>LAD</Language>", RegexOptions.Singleline);
+                        blk = Regex.Replace(blk, @"<ResultCode>.*?</ResultCode>|<ResultCode\s*/>", "<ResultCode />", RegexOptions.Singleline);
+                    }
+                    else
+                    {
+                        blk = "    <POUInfo>\r\n      <Name>" + name + "</Name>\r\n      <ExtendInfo>\r\n        <Author />\r\n        <Version>1.0.0</Version>\r\n        <DateTime />\r\n        <Comment />\r\n      </ExtendInfo>\r\n      <ParamVars />\r\n      <ID>" + nextId + "</ID>\r\n      <ResultCode />\r\n      <MarkerList />\r\n      <Type>" + pouType + "</Type>\r\n      <Language>LAD</Language>\r\n      <IsInternalEnable>false</IsInternalEnable>\r\n      <IsSecret>false</IsSecret>\r\n      <RelabeledFromST>false</RelabeledFromST>\r\n      <EncryptInfo>\r\n        <IsEncrypt>false</IsEncrypt>\r\n      </EncryptInfo>\r\n      <TypeAttributes>\r\n        <CommentInfos />\r\n      </TypeAttributes>\r\n      <Zoom>0</Zoom>\r\n      <StatementModel>false</StatementModel>\r\n    </POUInfo>";
+                    }
+                    if (pl.Contains("</POUList>"))
+                        pl = pl.Replace("  </POUList>", blk + "\r\n  </POUList>");
+                    else
+                        pl = pl.Replace("<POUList />", "<POUList>\r\n" + blk + "\r\n  </POUList>");
+                    entries["plc1/poulist.xmd"] = Encoding.UTF8.GetBytes(pl);
+                    createInfo["pouAdded"] = true;
+                }
+                return true;
+            });
+            if (createInfo.ContainsKey("error")) return Err(createInfo["error"].ToString());
+
+            // 2) Reopen through the real engine pipeline and write the IL (if provided).
+            var plc = OpenProjectInternal(projectPath);
+            Dictionary<string, object> writeRes = null;
+            if (!string.IsNullOrWhiteSpace(ilCode))
+            {
+                writeRes = WriteMainLadderInternal(plc, ilCode, name);
+                if (!Convert.ToBoolean(writeRes["ok"]))
+                {
+                    return new Dictionary<string, object>
+                    {
+                        ["ok"] = false,
+                        ["stage"] = "write_il",
+                        ["create"] = createInfo,
+                        ["writeResult"] = writeRes
+                    };
+                }
+                SaveCurrentProject(projectPath);
+            }
+
+            // 3) POU description comment (poulist ExtendInfo/Comment) at ZIP level (engine save keeps other fields).
+            if (!string.IsNullOrEmpty(comment))
+            {
+                PatchZipXml(projectPath, entries =>
+                {
+                    string pl = Encoding.UTF8.GetString(entries["plc1/poulist.xmd"]);
+                    var pm = Regex.Match(pl, @"<POUInfo>(?:(?!</POUInfo>).)*?<Name>" + Regex.Escape(name) + @"</Name>.*?</POUInfo>", RegexOptions.Singleline);
+                    if (!pm.Success) return false;
+                    string blk = pm.Value;
+                    string esc = System.Security.SecurityElement.Escape(comment);
+                    string blk2 = Regex.Replace(blk, @"<ExtendInfo>\s*<Author\s*/>\s*<Version>.*?</Version>\s*<DateTime\s*/>\s*<Comment\s*/>\s*</ExtendInfo>", "<ExtendInfo>\r\n        <Author />\r\n        <Version>1.0.0</Version>\r\n        <DateTime />\r\n        <Comment>" + esc + "</Comment>\r\n      </ExtendInfo>", RegexOptions.Singleline);
+                    if (blk2 == blk)
+                        blk2 = Regex.Replace(blk, @"<Comment>.*?</Comment>|<Comment\s*/>", "<Comment>" + esc + "</Comment>", RegexOptions.Singleline);
+                    entries["plc1/poulist.xmd"] = Encoding.UTF8.GetBytes(pl.Replace(blk, blk2));
+                    return true;
+                });
+            }
+
+            var plc2 = OpenProjectInternal(projectPath, forceReload: true);
+            var rb = ReadMainLadderInternal(plc2, name);
+            return new Dictionary<string, object>
+            {
+                ["ok"] = true,
+                ["projectPath"] = projectPath,
+                ["name"] = name,
+                ["pouType"] = pouType,
+                ["language"] = "LAD",
+                ["existed"] = moduleExisted,
+                ["create"] = createInfo,
+                ["ilWritten"] = !string.IsNullOrWhiteSpace(ilCode),
+                ["ladderToIlValid"] = rb["ladderToIlValid"],
+                ["nodeCount"] = rb["nodeCount"],
+                ["readbackIl"] = rb["ilCode"],
+                ["hint"] = "Edit later with xdp_write_ladder_il(module=name) or xdp_patch_ladder_il; verify with xdp_compile_project."
+            };
+        }
+
+        private Dictionary<string, object> HandleSearchProject(Dictionary<string, object> args)
+        {
+            string projectPath = RequireExistingPath(args, "projectPath");
+            string pattern = GetStr(args, "pattern");
+            if (string.IsNullOrEmpty(pattern)) return Err("Missing required parameter 'pattern' (substring or regex when regex=true).");
+            bool useRegex = GetBool(args, "regex", false);
+            bool ignoreCase = GetBool(args, "ignoreCase", true);
+            string scope = (GetStr(args, "scope") ?? "all").ToLowerInvariant();
+            string moduleFilter = GetStr(args, "module");
+            int maxResults = GetInt(args, "maxResults", 200);
+            if (maxResults <= 0) maxResults = 200;
+
+            Regex rx = null;
+            if (useRegex)
+            {
+                rx = new Regex(pattern, RegexOptions.Compiled | (ignoreCase ? RegexOptions.IgnoreCase : RegexOptions.None));
+            }
+            Func<string, bool> match = s =>
+            {
+                if (s == null) return false;
+                if (rx != null) { try { return rx.IsMatch(s); } catch { return false; } }
+                return s.IndexOf(pattern, ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) >= 0;
+            };
+
+            var plc = OpenProjectInternal(projectPath);
+            var matches = new List<Dictionary<string, object>>();
+            var perKind = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            bool truncated = false;
+
+            Action<string, string, int, string> add = (kind, module, line, text) =>
+            {
+                if (matches.Count >= maxResults) { truncated = true; return; }
+                matches.Add(new Dictionary<string, object>
+                {
+                    ["kind"] = kind,
+                    ["module"] = module,
+                    ["line"] = line,
+                    ["text"] = text
+                });
+                int c; perKind.TryGetValue(kind, out c); perKind[kind] = c + 1;
+            };
+
+            if (scope == "all" || scope == "ladder")
+            {
+                foreach (var mi in ListLadderModules(plc))
+                {
+                    string cap = mi["caption"]?.ToString() ?? "";
+                    if (!string.IsNullOrEmpty(moduleFilter) && !string.Equals(cap, moduleFilter, StringComparison.OrdinalIgnoreCase)) continue;
+                    var rb = ReadMainLadderInternal(plc, cap);
+                    var il = (rb["ilCode"]?.ToString() ?? "").Split('\n');
+                    for (int i = 0; i < il.Length; i++)
+                    {
+                        string lineText = il[i].TrimEnd('\r');
+                        if (!match(lineText)) continue;
+                        string kind = lineText.TrimStart().StartsWith(";") ? "rowComment" : "instruction";
+                        add(kind, cap, i + 1, lineText);
+                    }
+                }
+            }
+
+            if (scope == "all" || scope == "pou")
+            {
+                var iecCore = _plcType.GetMethod("GetIECPOUCore", AllFlags).Invoke(plc, null);
+                var pm = iecCore.GetType().GetField("wxEV1KQIRl", AllFlags).GetValue(iecCore);
+                HashSet<string> sysStructTables, sysPouNames;
+                CollectSystemLibraryMembers(iecCore, out sysStructTables, out sysPouNames);
+                var userPous = pm.GetType().GetMethod("GetAllUserPOU", AllFlags).Invoke(pm, null) as IList;
+                if (userPous != null)
+                {
+                    foreach (var pou in userPous)
+                    {
+                        var pi = pou.GetType().GetProperty("POUBaseInfo", AllFlags)?.GetValue(pou);
+                        if (pi == null) continue;
+                        string pName = pi.GetType().GetField("Name", AllFlags)?.GetValue(pi)?.ToString() ?? "";
+                        if (string.IsNullOrEmpty(pName) || sysPouNames.Contains(pName)) continue;
+                        if (!string.IsNullOrEmpty(moduleFilter) && !string.Equals(pName, moduleFilter, StringComparison.OrdinalIgnoreCase)) continue;
+                        if (match(pName)) add("pouName", pName, 0, pName);
+                        string lang = pi.GetType().GetField("Language", AllFlags)?.GetValue(pi)?.ToString() ?? "";
+                        if (string.Equals(lang, "LAD", StringComparison.OrdinalIgnoreCase)) continue;
+                        string src = pi.GetType().GetField("SourceCode", AllFlags)?.GetValue(pi)?.ToString() ?? "";
+                        string code = pi.GetType().GetField("ResultCode", AllFlags)?.GetValue(pi)?.ToString() ?? "";
+                        foreach (var pair in new[] { new[] { "pouSource", src }, new[] { "pouCode", code } })
+                        {
+                            int ln = 0;
+                            foreach (var l in (pair[1] ?? "").Split('\n'))
+                            {
+                                ln++;
+                                if (match(l)) add(pair[0], pName, ln, l.TrimEnd('\r'));
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (scope == "all" || scope == "comments")
+            {
+                var comments = GetCommentsInternal(plc);
+                foreach (var kv in comments)
+                {
+                    if (match(kv.Key) || match(kv.Value)) add("registerComment", "", 0, kv.Key + ":" + kv.Value);
+                }
+            }
+
+            if (scope == "all" || scope == "record")
+            {
+                var rec = GetPlcRecordInfo(plc);
+                foreach (var pair in new[] { new[] { "recordComment", rec["comment"]?.ToString() ?? "" }, new[] { "recordDComment", rec["dComment"]?.ToString() ?? "" } })
+                {
+                    int ln = 0;
+                    foreach (var l in pair[1].Split('\n'))
+                    {
+                        ln++;
+                        if (match(l)) add(pair[0], "PLC1记录", ln, l.TrimEnd('\r'));
+                    }
+                }
+            }
+
+            return new Dictionary<string, object>
+            {
+                ["ok"] = true,
+                ["projectPath"] = projectPath,
+                ["pattern"] = pattern,
+                ["regex"] = useRegex,
+                ["scope"] = scope,
+                ["matchCount"] = matches.Count,
+                ["truncated"] = truncated,
+                ["byKind"] = perKind,
+                ["matches"] = matches
+            };
+        }
+
+        private Dictionary<string, object> HandlePatchLadderIl(Dictionary<string, object> args)
+        {
+            string projectPath = RequireExistingPath(args, "projectPath");
+            string moduleSel = GetStr(args, "module");
+            bool dryRun = GetBool(args, "dryRun", false);
+            var repls = GetList(args, "replacements");
+            if (repls == null || repls.Count == 0)
+                return Err("Provide 'replacements': [{from, to, regex?, count?}] (count=0/omitted means all).");
+
+            var plc = OpenProjectInternal(projectPath);
+            var rb = ReadMainLadderInternal(plc, moduleSel);
+            string il = rb["ilCode"]?.ToString() ?? "";
+            string cap = rb["moduleCaption"]?.ToString() ?? "MAIN";
+            var report = new List<Dictionary<string, object>>();
+            var changedLines = new List<Dictionary<string, object>>();
+            bool any = false;
+
+            foreach (var item in repls)
+            {
+                if (!(item is Dictionary<string, object> r)) continue;
+                string from = GetStr(r, "from") ?? "";
+                string to = GetStr(r, "to") ?? "";
+                bool isRx = GetBool(r, "regex", false);
+                int limit = GetInt(r, "count", 0);
+                if (from.Length == 0) { report.Add(new Dictionary<string, object> { ["from"] = from, ["error"] = "empty 'from'" }); continue; }
+                int hits = 0;
+                string updated = il;
+                if (isRx)
+                {
+                    var rx = new Regex(from, RegexOptions.Multiline);
+                    updated = limit > 0 ? rx.Replace(il, to, limit) : rx.Replace(il, to);
+                    hits = rx.Matches(il).Count;
+                    if (limit > 0 && hits > limit) hits = limit;
+                }
+                else
+                {
+                    string rest = il;
+                    var sb = new StringBuilder();
+                    int idx = 0;
+                    while (true)
+                    {
+                        int pos = rest.IndexOf(from, idx, StringComparison.Ordinal);
+                        if (pos < 0) { sb.Append(rest, idx, rest.Length - idx); break; }
+                        sb.Append(rest, idx, pos - idx);
+                        sb.Append(to);
+                        idx = pos + from.Length;
+                        hits++;
+                        if (limit > 0 && hits >= limit) { sb.Append(rest, idx, rest.Length - idx); break; }
+                    }
+                    updated = sb.ToString();
+                }
+                if (hits > 0)
+                {
+                    any = true;
+                    // Record simple line-level diff for preview.
+                    var oldLines = il.Split('\n');
+                    var newLines = updated.Split('\n');
+                    int max = Math.Max(oldLines.Length, newLines.Length);
+                    for (int i = 0; i < max && i < oldLines.Length && i < newLines.Length; i++)
+                    {
+                        if (oldLines[i] != newLines[i])
+                            changedLines.Add(new Dictionary<string, object> { ["line"] = i + 1, ["before"] = oldLines[i].TrimEnd('\r'), ["after"] = newLines[i].TrimEnd('\r') });
+                    }
+                }
+                report.Add(new Dictionary<string, object> { ["from"] = from, ["to"] = to, ["regex"] = isRx, ["hits"] = hits });
+                il = updated;
+            }
+
+            var outDict = new Dictionary<string, object>
+            {
+                ["ok"] = true,
+                ["projectPath"] = projectPath,
+                ["module"] = string.IsNullOrEmpty(moduleSel) ? "MAIN" : moduleSel,
+                ["moduleCaption"] = cap,
+                ["dryRun"] = dryRun,
+                ["replacements"] = report,
+                ["changedLineCount"] = changedLines.Count,
+                ["changedLines"] = changedLines.Take(120).ToList()
+            };
+            if (!any) { outDict["message"] = "No replacement matched; nothing changed."; return outDict; }
+            if (dryRun) return outDict;
+
+            var w = WriteMainLadderInternal(plc, il, moduleSel);
+            outDict["writeResult"] = w;
+            if (!Convert.ToBoolean(w["ok"]))
+            {
+                outDict["ok"] = false;
+                outDict["stage"] = "write_ladder_il";
+                return outDict;
+            }
+            SaveCurrentProject(projectPath);
+            var rb2 = ReadMainLadderInternal(OpenProjectInternal(projectPath), moduleSel);
+            outDict["ladderToIlValid"] = rb2["ladderToIlValid"];
+            outDict["readbackIl"] = rb2["ilCode"];
+            return outDict;
         }
 
         // =====================================================================
@@ -2641,8 +3151,8 @@ namespace XinjeXdp.Worker
 
             SaveCurrentProject(projectPath);
 
-            // Round-trip headless reopen verification
-            var reopenedPlc = OpenProjectInternal(projectPath);
+            // Round-trip headless reopen verification (force a true reload from the saved archive, not the session cache)
+            var reopenedPlc = OpenProjectInternal(projectPath, forceReload: true);
             var inspection = BuildProjectInspection(reopenedPlc, projectPath);
 
             return new Dictionary<string, object>
@@ -2714,19 +3224,47 @@ namespace XinjeXdp.Worker
                 throw new InvalidOperationException("Failed to switch PLC model via taUB5BhseV.");
         }
 
-        private object OpenProjectInternal(string projectPath)
+        private object OpenProjectInternal(string projectPath, bool forceReload = false)
         {
             string fullPath = Path.GetFullPath(projectPath);
             if (!File.Exists(fullPath))
                 throw new FileNotFoundException("Project file not found: " + fullPath);
 
+            var fi = new FileInfo(fullPath);
+            long len = fi.Length;
+            long ticks = fi.LastWriteTimeUtc.Ticks;
+            if (!forceReload && _cachedPlc != null && string.Equals(_cachedPath, fullPath, StringComparison.OrdinalIgnoreCase)
+                && _cachedLength == len && _cachedWriteTicks == ticks)
+            {
+                _lastOpenMs = 0;
+                _cacheHit = true;
+                try { _prjType.GetField("oS1MfsdMhZJ", AllFlags).SetValue(null, fullPath); } catch { }
+                return _cachedPlc;
+            }
+            _cacheHit = false;
+
             _prjMetaPath = fullPath;
             _prjMeta = ReadPrjMetaFromArchive(fullPath);
 
+            var openSw = Stopwatch.StartNew();
             var plc = LoadPlcFromXdpArchive(fullPath);
             _prjType.GetField("oS1MfsdMhZJ", AllFlags).SetValue(null, fullPath);
             AttachSystemTypeLibraries(plc);
+            openSw.Stop();
+            _lastOpenMs = openSw.ElapsedMilliseconds;
+            _cachedPlc = plc;
+            _cachedPath = fullPath;
+            _cachedLength = new FileInfo(fullPath).Length;
+            _cachedWriteTicks = new FileInfo(fullPath).LastWriteTimeUtc.Ticks;
             return plc;
+        }
+
+        private void InvalidateProjectCache()
+        {
+            _cachedPlc = null;
+            _cachedPath = null;
+            _cachedLength = 0;
+            _cachedWriteTicks = 0;
         }
 
         private object LoadPlcFromXdpArchive(string fullPath)
@@ -2917,6 +3455,7 @@ namespace XinjeXdp.Worker
 
         private void SaveCurrentProject(string projectPath)
         {
+            var saveSw = Stopwatch.StartNew();
             string fullPath = Path.GetFullPath(projectPath);
             Directory.CreateDirectory(Path.GetDirectoryName(fullPath));
 
@@ -2931,6 +3470,21 @@ namespace XinjeXdp.Worker
             {
                 try { WritePrjMetaToArchive(fullPath, _prjMeta); } catch { }
             }
+
+            // The in-memory PLC now matches the file on disk: refresh the cache stamp for this path.
+            try
+            {
+                var fi = new FileInfo(fullPath);
+                if (fi.Exists)
+                {
+                    _cachedPath = fullPath;
+                    _cachedLength = fi.Length;
+                    _cachedWriteTicks = fi.LastWriteTimeUtc.Ticks;
+                }
+            }
+            catch { }
+            saveSw.Stop();
+            _lastSaveMs = saveSw.ElapsedMilliseconds;
         }
 
         private static string XmlEscape(string s)

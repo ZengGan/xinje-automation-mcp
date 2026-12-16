@@ -48,10 +48,13 @@ public static class McpToolCatalog
             new(
                 "xdp_inspect_project",
                 "inspect_project",
-                "Headlessly open an existing .xdp project file and return its complete structured metadata: PLC model, CPU hardware arch, register ranges, user STRUCT definitions, Global Variable Tables (RETAIN flags, explicit register maps, anonymous HD allocations), IEC POUs (C/ST/LAD declarations and source code), MAIN Ladder IL instructions, all Ladder modules (`ladModules`: index/caption/rowCount/commentRowCount), the PLC1 `记录` tab (`record`: comment/dComment/createDate/xdpProVersion), `projectInfo` (prjinfo.xmd: projectAutherName/projectVersion/projectDesc/projectSerial/plcProjectMesVersion), and device register comments.",
+                "Headlessly open an existing .xdp project file and return structured metadata: PLC model, CPU arch, register ranges, user STRUCTs, Global Variable Tables, IEC POUs (C/ST/LAD), MAIN Ladder IL, all Ladder modules (`ladModules`: index/caption/rowCount/commentRowCount), the PLC1 `记录` tab (`record`), `projectInfo` (prjinfo.xmd meta), and a compact register-comment sample. Output is deliberately compact (~13 KB): the full register-comment map (6543 entries, ~180 KB) is omitted unless `includeRegisterComments=true`, and MAIN ladder node coordinates are omitted unless `includeLadderNodes=true`. Use `xdp_search_project` / `xdp_read_ladder_il` for targeted lookups instead of dumping everything.",
                 Schema(new JsonObject
                 {
-                    ["projectPath"] = Prop("string", "Absolute path to the .xdp project file to inspect.")
+                    ["projectPath"] = Prop("string", "Absolute path to the .xdp project file to inspect."),
+                    ["includeRegisterComments"] = Prop("boolean", "Include the full registerComments map (default false; sample of 40 is returned)."),
+                    ["includeLadder"] = Prop("boolean", "Include MAIN Ladder IL (default true)."),
+                    ["includeLadderNodes"] = Prop("boolean", "Include mainLadder.nodes coordinates (default false; IL only).")
                 }, new[] { "projectPath" })
             ),
             new(
@@ -205,13 +208,14 @@ public static class McpToolCatalog
                 Schema(new JsonObject
                 {
                     ["projectPath"] = Prop("string", "Absolute path to the .xdp project file."),
-                    ["module"] = Prop("string", "Optional ladder module: 'MAIN' (default), index ('0','1',...), or LAD module caption/POU name (e.g. 'Motor1').")
+                    ["module"] = Prop("string", "Optional ladder module: 'MAIN' (default), index ('0','1',...), or LAD module caption/POU name (e.g. 'Motor1')."),
+                    ["includeNodes"] = Prop("boolean", "Include graphical node coordinates (default true; set false for small output ~8 KB vs ~52 KB on a 600-node MAIN).")
                 }, new[] { "projectPath" })
             ),
             new(
                 "xdp_write_ladder_il",
                 "write_ladder_il",
-                "Write full Xinje Instruction List (IL) code into a graphical Ladder module (default MAIN `梯形图`; pass `module` for a LAD POU such as `Motor1`) of an .xdp project using XDPPro's native multi-branch IL-to-Ladder layout engine. Supports all 607 Xinje instructions and arbitrary parallel/series branch topologies (`LD`, `LDI`, `LDP`, `LDF`, `AND`, `ANI`, `OR`, `ORI`, `ORB`, `ANB`, `MPS`, `MRD`, `MPP`, `LD>=`, `LD<`, `TMR T0 K50 K100`, `CNT`, `MOV`, `OUT`, `SET`, `RST`, and C/ST POU calls). `;text` lines become type-25 row comments (round-trips `xdp_read_ladder_il` output; a literal ASCII comma becomes `^*^` as XDPPro requires; write comments only as standalone lines, not inline). Note: 2-operand `TMR T0 K50` is auto-normalized to `TMR T0 K50 K100` (100ms timebase; use `K10` for 10ms or `K1` for 1ms).",
+                "Write full Xinje Instruction List (IL) code into a graphical Ladder module (default MAIN `梯形图`; pass `module` for a LAD POU such as `Motor1`) of an .xdp project using XDPPro's native multi-branch IL-to-Ladder layout engine. Supports all 607 Xinje instructions and arbitrary parallel/series branch topologies (`LD`, `LDI`, `LDP`, `LDF`, `AND`, `ANI`, `OR`, `ORI`, `ORB`, `ANB`, `MPS`, `MRD`, `MPP`, `LD>=`, `LD<`, `TMR T0 K50 K100`, `CNT`, `MOV`, `OUT`, `SET`, `RST`, and C/ST POU calls). `;text` lines become type-25 row comments (round-trips `xdp_read_ladder_il` output; a literal ASCII comma becomes `^*^` as XDPPro requires; write comments only as standalone lines, not inline). A `;` comment directly before an `OR`/`ORI` line is rejected up-front (it breaks whole-module Ladder->IL). A full rewrite that drops existing row comments returns `rowCommentsDropped` + `rowCommentWarning`; for small edits prefer `xdp_patch_ladder_il`. Note: 2-operand `TMR T0 K50` is auto-normalized to `TMR T0 K50 K100` (100ms timebase; use `K10` for 10ms or `K1` for 1ms).",
                 Schema(new JsonObject
                 {
                     ["projectPath"] = Prop("string", "Absolute path to the .xdp project file."),
@@ -236,7 +240,7 @@ public static class McpToolCatalog
             new(
                 "xdp_compile_project",
                 "compile_project",
-                "Open an .xdp project headlessly and execute full native verification & cross-compilation across all user STRUCTs, Global Variable Tables, C POUs (ARM GCC), ST POUs (STToC + ARM GCC) and EVERY Ladder module (MAIN + LAD Function/FunctionBlock POUs), returning zero-error confirmation or diagnostics. The result includes `ladderCheck` (first failing module, e.g. 'ErrLadderToIlTopology (Motor1)') and `ladderChecks` (per-module `{module,index,result,ok}`).",
+                "Open an .xdp project headlessly and execute full native verification & cross-compilation across all user STRUCTs, Global Variable Tables, C POUs (ARM GCC), ST POUs (STToC + ARM GCC) and EVERY Ladder module (MAIN + LAD Function/FunctionBlock POUs), returning zero-error confirmation or diagnostics. The result includes `ladderCheck` (first failing module, e.g. 'ErrLadderToIlTopology (Motor1)') and `ladderChecks` (per-module `{module,index,result,ok}`). Results from project-opening tools carry `workerMs`, `openMs` (first open only; later calls in the same worker/batch hit the session project cache and return `projectCacheHit: true`), and `saveMs` for writes.",
                 Schema(new JsonObject
                 {
                     ["projectPath"] = Prop("string", "Absolute path to the .xdp project file.")
@@ -268,6 +272,63 @@ public static class McpToolCatalog
                     ["projectSerial"] = Prop("string", "ProjectSerial in prjinfo.xmd."),
                     ["plcProjectMesVersion"] = Prop("string", "PLCProjectMesVersion in prjinfo.xmd (integer string, e.g. '2').")
                 }, new[] { "projectPath" })
+            ),
+            new(
+                "xdp_upsert_lad_pou",
+                "upsert_lad_pou",
+                "Create (or reuse) a Ladder Function/FunctionBlock POU module and optionally write its Ladder IL. Adds an empty LadModuleInfo + POUInfo at archive level, reopens via the native engine pipeline, writes `ilCode` through the same IL->Ladder layout engine as MAIN, saves, and returns the readback IL. Edit later with xdp_write_ladder_il(module=name) or xdp_patch_ladder_il. Row comments are `;` lines; never place a comment directly before an OR/ORI branch line.",
+                Schema(new JsonObject
+                {
+                    ["projectPath"] = Prop("string", "Absolute path to the .xdp project file."),
+                    ["name"] = Prop("string", "POU / ladder module name, e.g. 'Motor3' or 'Feeder'. Must not contain spaces or XML specials."),
+                    ["pouType"] = Prop("string", "'Function' (default) or 'FunctionBlock'."),
+                    ["ilCode"] = Prop("string", "Optional Ladder IL for the POU (same syntax as xdp_write_ladder_il). Omit to create an empty module to fill later."),
+                    ["comment"] = Prop("string", "Optional POU description comment."),
+                    ["overwrite"] = Prop("boolean", "When the POU already exists: true (default) = update it; false = fail instead of touching it.")
+                }, new[] { "projectPath", "name" })
+            ),
+            new(
+                "xdp_search_project",
+                "search_project",
+                "Search an .xdp project for a substring/regex across ALL ladder modules (instructions + row comments, with module and IL line number), ST/C POU source, device comments, and the PLC1 record tab. Fast way to answer 'where is M20 / YV3 / TMR T101 used?' without dumping the whole ladder.",
+                Schema(new JsonObject
+                {
+                    ["projectPath"] = Prop("string", "Absolute path to the .xdp project file."),
+                    ["pattern"] = Prop("string", "Text to find; a .NET regex when regex=true."),
+                    ["regex"] = Prop("boolean", "Treat pattern as a regular expression (default false = plain substring)."),
+                    ["ignoreCase"] = Prop("boolean", "Case-insensitive search (default true)."),
+                    ["scope"] = Prop("string", "'all' (default), 'ladder', 'pou', 'comments', or 'record'."),
+                    ["module"] = Prop("string", "Optional ladder module / POU name filter (e.g. 'Motor1')."),
+                    ["maxResults"] = Prop("integer", "Cap on returned matches (default 200).")
+                }, new[] { "projectPath", "pattern" })
+            ),
+            new(
+                "xdp_patch_ladder_il",
+                "patch_ladder_il",
+                "Targeted find/replace edits on one ladder module's IL (e.g. retime TMR presets, rename X6->X16, change DRVI speeds) without rewriting the whole program. Supports plain or regex replacements, per-replacement hit limits, `dryRun` preview (changed lines only), auto row-comment guard, save and readback verification. Prefer this over xdp_write_ladder_il for small edits on large programs.",
+                Schema(new JsonObject
+                {
+                    ["projectPath"] = Prop("string", "Absolute path to the .xdp project file."),
+                    ["module"] = Prop("string", "Optional ladder module: 'MAIN' (default), index, or LAD POU name."),
+                    ["replacements"] = new JsonObject
+                    {
+                        ["type"] = "array",
+                        ["description"] = "List of {from, to, regex?, count?} replacements applied in order.",
+                        ["items"] = new JsonObject
+                        {
+                            ["type"] = "object",
+                            ["properties"] = new JsonObject
+                            {
+                                ["from"] = Prop("string", "Text (or regex) to find."),
+                                ["to"] = Prop("string", "Replacement text."),
+                                ["regex"] = Prop("boolean", "Treat 'from' as regex (default false)."),
+                                ["count"] = Prop("integer", "Max replacements for this entry (0/omitted = all).")
+                            },
+                            ["required"] = new JsonArray("from", "to")
+                        }
+                    },
+                    ["dryRun"] = Prop("boolean", "If true, only report the changed lines and do not save.")
+                }, new[] { "projectPath", "replacements" })
             ),
             new(
                 "xdp_build_project",

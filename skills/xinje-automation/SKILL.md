@@ -31,6 +31,10 @@ Before generating any project:
 - **Project Record / Version (SOP 5.4)**: use `xdp_get_project_record` / `xdp_set_project_record` to read/write the PLC1 `记录` tab (`comment` = 日常工作记录, `dComment` = 下载信息) and `prjinfo.xmd` fields (`projectAuthor`, `projectVersion`, `projectDesc`, `projectSerial`, `plcProjectMesVersion`). `prjinfo.xmd` meta is snapshotted on open and restored after every save, so it survives later MCP writes. Write date (xx年xx月xx日), creator/modifier, version (`V<major>.<minor>.<patch>`) and change content in `comment`.
 - **Compile Verification**: `xdp_compile_project` now returns `ladderChecks: [{module,index,result,ok}]` for every LAD module; require `ok: true`, all `ladderChecks[*].ok: true`, `ladderCheck: "OK"`, and `pouResults[*].compileSuccess: true`.
 
+## 2.5 Fast Editing of Existing Projects
+
+For day-to-day edits of an existing `.xdp` program (patch a timer/address, add a rung, extract logic into a LAD POU, write the record page), follow the companion skill **`skills/xinje-xdp-fast-edit/SKILL.md`** (Chinese, engineer-oriented). It covers the 10-second bootstrap tax, batch/caching, output-size control, `xdp_patch_ladder_il` / `xdp_upsert_lad_pou` / `xdp_search_project`, row-comment rules (never put a `;` comment between `LD` and its `OR/ORI` branch), and the finish checklist (compile + ladderChecks + readback + record + snapshot).
+
 ## 3. Xinje TouchWin HMI Best Practices (`xinje-touchwin`)
 
 - **Driver Selection**: Never leave the default `x_net` driver in blank templates when targeting Modbus RTU/TCP. `tw_create_project` and `tw_build_project` configure `xinje_xd` on `COM1 PLC口` (`19200, 8, Even, 1, station=1`) and/or `xinje_xd_modbustcp` on Ethernet (`192.168.6.6:502, station=1`).

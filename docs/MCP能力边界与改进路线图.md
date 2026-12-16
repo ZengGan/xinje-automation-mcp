@@ -44,14 +44,14 @@ AI Agent / CLI
 - 单次请求超时 120s（`WorkerClient.CallAsync` 硬编码）；`serve` 模式按行读 JSON-RPC，支持 `Content-Length` 与换行两种 framing。
 - 引擎加载靠反射访问混淆后的内部类型/字段（`.NET Reactor` 名称如 `wxEV1KQIRl`、`JJjVUVmfS9`），**对 XDPPro 版本敏感**。
 
-### 2.2 16 个 PLC 工具
+### 2.2 19 个 PLC 工具
 
 | 工具 | 能力 | 实测边界 |
 |---|---|---|
 | `xdp_doctor` | 安装目录/版本/指令数(607)/机型目录(555)/工具链存在性/零 GUI 校验 | 只读；约 7.8s |
 | `xdp_list_models` | 555 款机型检索与后缀归一化（`XDH-60T4-E`→`XDH-60T4`） | 可带 `includeRegisters` 查寄存器范围；约 7.9s |
 | `xdp_create_project` | 按机型新建 `.xdp` | 仅空工程，无 IO 组态 |
-| `xdp_inspect_project` | 机型/架构/结构体/GVT/POU/MAIN 梯形图/注释计数 + `ladModules` + `record`/`projectInfo` | LAD POU 的 `sourceCode/code` 为空，但可用 `ladModules` 看行数/注释数、用 `read_ladder_il(module=...)` 看内容；`stCode` 中 FB 实例注释与变量对应关系会错位（MCP-006） |
+| `xdp_inspect_project` | 机型/架构/结构体/GVT/POU/MAIN 梯形图 IL/`ladModules`/`record`/`projectInfo`/软元件注释样本；默认精简 ~13 KB | 全量软元件注释（`includeRegisterComments`）与节点坐标（`includeLadderNodes`）按需打开；LAD POU 的 `sourceCode/code` 为空，用 `ladModules`+`read_ladder_il(module=...)`；`stCode` 中 FB 实例注释错位（MCP-006） |
 | `xdp_upsert_structs` | 用户 IEC `STRUCT`（成员名/类型/注释） | 16 位对齐由用户保证 |
 | `xdp_upsert_global_vars` | 全局变量（`keep`→RETAIN、`mapAddress`→`AT &HDxx`、FB 实例类型直接写 `TMR_FB`/`R_TRIG`/`F_TRIG`） | FB 实例自动分配匿名 `D35004+`；`replaceAll=false` 合并但保留顺序/注释可能有出入；写操作会清 `ModuleData` |
 | `xdp_upsert_c_pou` | C Function/FunctionBlock POU + 原生 ARM GCC 编译，返回 `compilerOutput` | 宏 `#define SysRegAddr_*` 按用到的区域组合；`__A_DRVI` 等可链接但参数为 `INT*` 且无状态输出（非公开 API）；函数体可用 `static` 变量；支持全局 FB 实例 `TMR_FB_BODY(&x)` |
@@ -63,6 +63,10 @@ AI Agent / CLI
 | `xdp_compile_project` | 规则检查 + 全部用户 POU 编译 + **全模块梯形图检查**（`ladderChecks`）+ 往返复开校验 | 返回 `ok/ladderCheck/ladderChecks/gvtRuleErrors/pouResults`；LAD POU 的 `pouResults` 逐项返回；模块级定位（如 `ErrLadderToIlTopology (Motor1)`）；节点级诊断仍粗 |
 | `xdp_get_project_record` | 读 PLC1“记录”页与工程信息 | 返回 `record:{comment,dComment,createDate,xdpProVersion}` + `projectInfo:{projectAutherName,projectVersion,projectDesc,projectSerial,plcProjectMesVersion}` |
 | `xdp_set_project_record` | 写 PLC1“记录”页与工程信息并保存 | `comment`/`dComment` 全量或 `appendComment`/`appendDComment` 追加；`projectAuthor/projectVersion/projectDesc/projectSerial/plcProjectMesVersion` 写 `prjinfo.xmd` 并在后续保存中保留 |
+| `xdp_search_project` | 全工程搜索（梯形图指令/行注释、ST/C POU 源码、软元件注释、记录页） | 返回 `module`+IL 行号；`pattern` 子串或 `regex`；`scope=all|ladder|pou|comments|record`；0.1 s 级（缓存后） |
+| `xdp_patch_ladder_il` | 单模块 find/replace 补丁（可 dryRun） | 读全量 IL→替换→写回→保存→回读；不丢其它行注释；`count` 限次数；被 `LD/OR` 注释预检保护；实测 0.37~0.52 s（缓存后） |
+| `xdp_upsert_lad_pou` | 新建/更新 LAD Function/FunctionBlock POU 并可选写 IL | 自动追加空模块+POUInfo（ID 顺延）；`overwrite`/`comment`；返回回读与 `ladderToIlValid` |
+| `xdp_write_ladder_il`（增强） | 同前 | `;` 行可写 type-25；紧跟 `OR/ORI` 的 `;` 行预检拒绝；丢注释时返回 `rowCommentsDropped`/`rowCommentWarning`；结果含 `workerMs/openMs/saveMs/projectCacheHit` |
 | `xdp_build_project` | 声明式一次完成 创建→结构体→C/ST POU→GV→MAIN IL→注释→保存→复开校验 | 顺序固定（C/ST 先预注册、GV 后置、再编译、写 MAIN），`mainLadderIl` 可含 `;` 行注释；**仍不接受 LAD POU** |
 
 ---
@@ -73,7 +77,7 @@ AI Agent / CLI
 
 - 能做到：机型归一化建工程；读取/保存全部 XML 包内文件（`plc1/ladmodules.xmd`、`plc1/ladnodes_instlist.xmd`、`plc1/poulist.xmd`、`plc1/plcdata.xmd`、`plc1/regcomment.xmd`、`plc1/configmodule/*.xmd` 等本就是 ZIP 内 XML，工具解压→加载→回写）。
 - 不能做到：
-  - 扩展模块组态（`plc1/plcdata.xmd` 的 `ModuleData` 部分）：没有对应工具；每次 MCP 写入会丢手工组态（`xdp_write_ladder_il`、POU/GV 写入均清，`xdp_set_comments` 也重写）。
+  - 扩展模块组态（`plc1/configmodule/*`、`plc1/plcdata.xmd` 的模块段）：没有“写组态”的工具，需在 XDPPro GUI 配一次。**第四轮复测：已有的组态（`io.xmd`、`axisconfig.xmd`、`modbustcp.xmd`、`BD/EDModuleData`、`ConfigDatas` 等）在 MCP 写入后逐字节保留**（旧版文档“写操作清 ModuleData”的说法已更正）。
   - 脉冲参数/轴参数（SFD/VH/VC 等工程参数）、寄存器范围/掉电保持范围设置、密码/加密、工程模板/机型切换。
   - 通信配置（Modbus/以太网/EIP，`configmodule/*`）、HMI 变量导出。
 
@@ -160,6 +164,8 @@ AI Agent / CLI
 | 新 `cli batch`（doctor+inspect+compile） | **12.7s 总计** | 3 次工具调用共享 1 次启动 |
 | 新 `cli batch`（inspect+compile） | 12.6s（首次 10.2s + 2.3s） | 调用越多优势越明显 |
 | 常驻 `serve` | 首次连接同样 ~7.7s，之后每次请求 2~3s 级 | 适合 MCP 宿主 |
+| 第四轮：会话工程缓存命中后 | 读 10~20 ms、编译 0.12~0.2 s、搜索 ~0.1 s、带保存改写 0.3~0.5 s | 同一 worker 内第二次起；结果 `projectCacheHit:true` |
+| 第四轮：`inspect` 精简 / `read_ladder_il` 仅 IL | 12.7 KB / 7.7 KB（原 238 KB / 53 KB） | 按需开关全量 |
 
 > 结论：**验证要批量做**。`cli batch` 已实现并验证；大结果用 `--json-out <file>` 落盘、`--quiet` 静默；后续 MCP 工具宿主应优先用 `serve`。本项目已提供 `_work/build/xdp_client.py::batch()`。
 
@@ -191,16 +197,18 @@ AI Agent / CLI
 
 ### P0 — 直接影响工程交付可用性
 
-1. **`xdp_upsert_lad_pou` / LAD 模块读写** — 🟡 部分完成（2026-12-16）
+1. **`xdp_upsert_lad_pou` / LAD 模块读写** — ✅ 完成（第四轮 2026-12-16）
    - ✅ `xdp_read_ladder_il`/`xdp_write_ladder_il` 已支持 `module`（MAIN/POU 名/索引），可读写任意已有 LAD 模块；`inspect` 返回 `ladModules`；`ladderChecks` 覆盖全部 LAD 模块；POU 行注释可用 `;` 行写入。
-   - ❌ 仍无 `xdp_upsert_lad_pou`（一键新建 LAD POU）与 `parameters`（LAD 形参）：建模块仍需 LAB+XML 移植（`build_v2_motor_pou.py`）。
+   - ✅ `xdp_upsert_lad_pou` 已提供（一键新建/更新 LAD POU + 可选 IL + comment + overwrite）。
+   - ❌ 仍无 LAD POU `parameters`（形参）；LAB+XML 脚本保留作后备。
 2. **写入副作用治理** — 🟡 部分完成
-   - ✅ `xdp_write_ladder_il` 的 `;` 行内联直接落 type-25（读→改→写无损往返），不再必须外部 ZIP 注入。
-   - ❌ 仍无 `rowComments` 结构化参数 / `preserveRowComments` 合并选项；整份重写仍清该模块旧行注释（需带上 `;` 行）。
-   - ❌ `ModuleData`/轴/脉冲参数/模块组态仍会被写操作清掉，无 `xdp_set_module_config`/`xdp_set_io_config`。
+   - ✅ `xdp_write_ladder_il` 的 `;` 行内联直接落 type-25（读→改→写无损往返），不再必须外部 ZIP 注入；丢注释时显式告警；`xdp_patch_ladder_il` 小改不丢注释。
+   - ❌ 仍无 `rowComments` 结构化参数 / `preserveRowComments` 合并选项（带 `;` 行即可保注释）。
+   - ✅ 第四轮复测：模块组态/`plcdata` 模块段在 MCP 写入后不再丢失（旧结论已更正）；❌ 仍无 `xdp_set_module_config`/`xdp_set_io_config` 写组态工具。
 3. **错误诊断细化** — 🟡 部分完成
    - ✅ `xdp_compile_project` 已用 `ladderChecks` 定位到模块（`ErrLadderToIlTopology (Motor1)`）。
    - ❌ 仍无节点/行号粒度；`xdp_write_ladder_il` 的 `NodeNotPlaced` 偏移；错误码分类未做。
+3b. **快速定位/补丁** — ✅ 已完成（第四轮）：`xdp_search_project` + `xdp_patch_ladder_il`（dryRun）+ `xdp_inspect_project` 精简 + `xdp_read_ladder_il(includeNodes:false)`，改一个小项从“整份读写的 53 KB + 2 次启动”变为“0.1 s 搜索 + 0.3~0.5 s 补丁 + 编译”。
 4. **事务式批量应用**
    - 提供 `xdp_apply_changes`（POU/GV/MAIN/注释/行注释一次提交、失败回滚或阶段校验），消除“写 A 清 B”的顺序陷阱；`xdp_build_project` 支持 LAD POU 与行注释。
 
