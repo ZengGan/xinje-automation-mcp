@@ -1,8 +1,8 @@
 # MCP 使用注意事项与效率复盘（自动盖筒项目）
 
-> 编写日期：2026-12-15
+> 编写日期：2026-12-15（2026-12-16 第三轮更新：记录页读写、LAD 模块读写、`--json-out`、全模块梯形图校验）
 > 适用工程：`自动盖筒.xdp`（信捷 XD5-60T6 + XD-E16YR）
-> 工具：`xinje-automation-mcp`（`xdp_*` 14 个工具，XDPPro 3.8.2 无界面引擎）
+> 工具：`xinje-automation-mcp`（`xdp_*` 16 个工具，XDPPro 3.8.2 无界面引擎）
 > 目的：记录本项目的耗时原因、MCP 不完善点、规避方法，以及后续对 MCP 的改进清单。
 
 ---
@@ -72,6 +72,13 @@ MCP 的写入类工具会重写工程内部对象并保存 `.xdp`，副作用不
 - 行号不能凭 IL 行号猜：写入 ladder 会把 `LD+OUT` 等折叠成更少行，必须先 `xdp_read_ladder_il` 回读节点映射，再注入（`build_all.py` 的 `title_rows()` 已实现）。
 - 注入后**不能再调用任何 MCP 写入工具**，否则 type-25 行会被清掉。
 
+
+**2026-12-16 第三轮更新（已修）**：`xdp_write_ladder_il` 现在保留 `;` 行并写为 type-25 行注释（`;文本` 单独成行；ASCII 逗号自动转 XDPPro 的 `^*^`；行注释随 `xdp_read_ladder_il` 的 `ilCode` 原样返回）。因此 **IL 读→改→写可以无损往返行注释**（实测 MAIN 652 行含 53 条 `;` 行，写回后 type-25 仍 53 条；两个 POU 模块 102/100 行同样往返成功）。旧流程的 ZIP 注入脚本（`inject_rows.py`）仍保留，但正常情况下不再需要。
+
+**2026-12-16 第三轮新增的硬约束**：type-25 行注释**不能插在 `LD` 行与其 `OR`/`ORI` 并联支路行之间**。`Motor1` 原先在 `LD X6` 行与 `OR HM31` 行之间插了一条注释，导致整个模块 `R5GMTGnLjMS` Ladder→IL 转换失败：`xdp_read_ladder_il(module='Motor1')` 返回 `ladderToIlValid=false`，而 `xdp_compile_project` 当时只查 MAIN，仍报 `OK`（已修：`compile` 现在查全部 LAD 模块并返回 `ladderChecks`）。修正方式：删掉夹在中间的那条注释，把并联支路信息写进上一行的注释。**写 POU 行注释时，注释只能放在整条支路（含所有 OR 分支）之前的独立行。**
+
+**记录页（PLC1-记录）行注释位置**：`修改记录` 是 MAIN 最后一个 GROUP 的标题行；本工程用 `xdp_set_project_record` 写入 `plc1/plcinfo.xmd` 的 `<Comment>`（日常工作记录）与 `<DComment>`（下载信息），并用 `prjinfo.xmd` 的 `ProjectAutherName/ProjectVersion/ProjectDesc/ProjectSerial` 记录工程级版本信息（MCP 保存后自动还原，不再被默认值覆盖）。
+
 ### 2.3 地址与指令限制
 
 - `xdp_write_ladder_il` 中：
@@ -119,38 +126,47 @@ MCP 的写入类工具会重写工程内部对象并保存 `.xdp`，副作用不
 
 ## 4. MCP 不完善点与后续修改清单
 
-### 4.1 本次已直接修改
+### 4.1 本次已直接修改（2026-12-15 ~ 2026-12-16 三轮）
 
+**第一轮（2026-12-15，批量调用）**
 - **`xinje-xdppro-mcp cli batch`**（`src/XinjeXdp.McpServer/Program.cs`）
   - 一次调用启动一个常驻 `WorkerClient`，顺序执行多个工具；避免每步 8~11 s 引擎启动。
   - 输入：`[{ "tool": "xdp_...", "args": { ... } }, ...]` 或 `{ "calls": [...] }`；支持 `@文件`、`--stop-on-error`、`--pretty`。
   - 输出：`{ ok, total, succeeded, failed, elapsedMs, results:[{ tool, ok, elapsedMs, result }] }`。
   - 实测：`doctor + inspect + compile` 三次调用共 **12.7 s**（其中首调 7.6 s 启动，后续 2.7 s/2.4 s）；拆成三次独立 CLI 约 26 s，且调用越多收益越大。
-  - 构建：`dotnet build src\XinjeXdp.McpServer\XinjeXdp.McpServer.csproj -c Release --no-restore` 通过。
+
+**第三轮（2026-12-16，记录页 + LAD 模块读写 + 行注释往返）**
+- **`xdp_get_project_record` / `xdp_set_project_record`**（`XdpEngine.cs` `HandleGetProjectRecord` / `HandleSetProjectRecord`，`McpToolCatalog.cs` 注册）
+  - 读/写 PLC1“记录”页：`comment`=日常工作记录（`plcinfo.xmd <Comment>`）、`dComment`=下载信息（`<DComment>`）；`appendComment`/`appendDComment` 追加；可同时写 `prjinfo.xmd` 的 `projectAuthor/projectVersion/projectDesc/projectSerial/plcProjectMesVersion`。
+  - 关键实现：`PLCInfoStruct` 是**值类型**，必须把改后的 boxed 副本 `SetValue` 回 PLC 的 `FJqfEp6hLB` 字段再 `SaveCurrentProject`，否则修改无效。
+- **`prjinfo.xmd` 元数据保留**：`OpenProjectInternal` 时从 ZIP 快照 5 个字段；`SaveCurrentProject` 写完后回写（引擎保存会重置为默认 1.0.0/空）。跨 `set_comments`/`write_ladder_il`/`compile` 均保留。
+- **`xdp_read_ladder_il` / `xdp_write_ladder_il` 新增 `module` 参数**：默认 MAIN；可传 LAD POU 名（`Motor1`）或索引；`WriteMainLadderInternal` 用 `ResolveLadderModule` 定位 `LadModuleInfo`；`xdp_inspect_project` 新增 `ladModules`。
+- **`;` 行保留为 type-25 行注释**：`WriteMainLadderInternal` 预处理不再丢弃 `;` 行，而是加入 `normalizedLines`；`;` 行内中文/符号经引擎写 XML（逗号自动 `^*^`、`<`/`>`/`&` 转义）；读→改→写可无损往返。`write_ladder_il` 返回 `commentRowCount`。
+- **`xdp_compile_project` 全模块校验**：`CompileAllOnPlc` 遍历 `ListLadderModules`，每个模块 `ReadMainLadderInternal(sel)` 检查 `ladderToIlValid`；新增 `ladderChecks:[{module,index,result,ok}]`；`ladderCheck` 失败时带模块名（如 `ErrLadderToIlTopology (Motor1)`）。
+- **CLI `--json-out <file>` / `--quiet`**：`cli <tool>` 与 `cli batch` 均支持；`--json-out` 写 UTF-8 无 BOM JSON；`--quiet` 不输出 stdout。
+- 构建：`dotnet build XinjeAutomationMcp.sln -c Release --no-restore` 通过（0 警告 0 错误）。
 
 ### 4.2 待后续修改（按优先级）
 
 **P0（直接影响工程可用性）**
-1. **原生行注释/标题写入**：让 `xdp_write_ladder_il` / `xdp_build_project` 支持 `rowComments`（行号→文本）或 IL `;` 注释节点并保留 type-25 行，替代 ZIP 注入脚本。
+1. **原生行注释/标题写入**：`xdp_write_ladder_il` 现已支持 IL 内 `;` 行无损写入；**仍缺** `rowComments` 结构化参数与 `preserveRowComments` 合并选项（整份重写仍清该模块旧行注释，需把读出的 `;` 行带上）。`xdp_build_project` 的 `mainLadderIl` 同样可带 `;` 行（走同一实现）。
 2. **暴露“保留模块组态”的写入能力**：写 POU/IL/GV 时不丢 `ModuleData`，或提供 `xdp_set_module_config`（至少支持 XD-E16YR/E16Y 槽位）。
-3. **统一写入顺序/事务**：提供 `xdp_apply_changes` 一次完成 POU/GV/IL/comments/行注释，减少“写 A 清 B”的隐性顺序问题。
-4. **更清晰的 IL 校验诊断**：`EleOpSignErr`/`ParamErr`/`ErrLadderToIlTopology` 给出具体行号、操作数、冲突原因与修复建议；文档中补全非法/合法指令示例。
+3. **`xdp_upsert_lad_pou`**：一键建立 LAD Function POU（现仍需 LAB+XML 移植；创建后可用 `write_ladder_il(module=...)` 编辑）。
+4. **统一写入顺序/事务**：`xdp_apply_changes` 一次完成 POU/GV/IL/comments/行注释，减少“写 A 清 B”的隐性顺序问题。
+5. **更清晰的 IL 校验诊断**：`EleOpSignErr`/`ParamErr` 给出行号/操作数与建议；减少 `NodeNotPlaced` 映射偏差。
 
 **P1（ST/POU 能力）**
-5. **ST 中提供定时/边沿标准写法**：支持 `TON`/`TMR_FB` 实例声明（函数内 VAR）或内置 `Timer(...)` 助手，避免每个项目手工往 GV 表塞 FB 实例；`QStatus` 可直接输出到 `T` 地址的约束写入文档。
-6. **ST 运动辅助**：要么提供受支持的 `DRVI/DRVA/ZRN/STOP` ST 语法（转 C 安全封装），要么明确文档化“运动仅留 MAIN 梯形图”，并提供标准运动模板（如 MotorPOU 的 LAD 生成）。
-7. **POU 间调用/编译顺序**：`xdp_build_project` 的 `stPous` 已先预注册再编译，建议在输出里给出依赖图与失败 POU 的完整 C 源码定位。
-8. **全局变量表可写回 comments**：当前 `xdp_inspect_project` 的 `stCode` 与变量列表存在注释错位现象（`rStartBtn` 注释被显示为“复位长按定时器”），需修正字段映射。
+6. **ST 中提供定时/边沿标准写法**：函数内 `TON`/`TMR_FB` 声明或内置 `Timer(...)` 助手。
+7. **ST 运动辅助**：提供受支持的 `DRVI/DRVA/ZRN/STOP` 安全封装，或文档化“运动仅留 LAD”并提供 LAD 模板。
+8. **POU 间调用/编译顺序**：输出依赖图与失败 POU 完整源码定位。
+9. **全局变量表注释字段映射**（`xdp_upsert_global_vars` 的 `variableCount`、`stCode` 注释错位，MCP-016）。
 
 **P2（体验与健壮性）**
-9. **CLI 增加 `--json-out <file>`、`--quiet`**，避免大 JSON 只走 stdout；`serve` 模式下增加请求取消/超时配置（当前单次 120 s 硬编码）。
-10. **增加 `xdp_diff_project` / `xdp_validate_project`**：输出变更摘要、未保存风险、与上次快照的差异。
-11. **支持批量多工程/多任务**：`cli batch` 支持按 `projectPath` 分组复用已打开工程；目前每次调用仍重新读取/解析，但已复用 worker 进程。
-12. **参考工程兼容诊断**：`ladderCheck:"AllLadNodesCheck"` 需给出具体节点，不要把合法工程误报为不通过。
-13. **包内版本化/自检**：`xdp_doctor` 增加对 STToC/ARM GCC 版本的记录；字段反射较脆（混淆名依赖特定 XDPPro 版本），需在启动时校验版本并给出兼容提示。
-14. **文档与技能沉淀**：将本文件 §2/§4 纳入 MCP 仓库 README/SKILL，新增“常见错误与修复”表（`ParamErr`、`EleOpSignErr`、`ErrLadderToIlTopology`、`Cannot find POU` 等）。
-
----
+10. **`xdp_diff_project` / `xdp_validate_project`**：变更摘要、与快照差异、未保存风险。
+11. **批量多工程/多任务**：`cli batch` 按 `projectPath` 分组复用已打开工程。
+12. **参考工程兼容诊断**：`AllLadNodesCheck` 给具体节点（现 `ladderChecks` 已能定位到模块，节点级仍缺）。
+13. **包内版本化/自检**：`xdp_doctor` 记录 STToC/ARM GCC 版本；反射字段缺失时给出版本不兼容提示。
+14. **文档与技能沉淀**：能力表、坑表、错误码→修复表同步到 MCP 仓库 README/SKILL（本轮已同步）。
 
 ## 5. MCP 问题登记表（后续修改 MCP 用）
 
@@ -174,11 +190,29 @@ MCP 的写入类工具会重写工程内部对象并保存 `.xdp`，副作用不
 | MCP-016 | 2026-12-16 | `xdp_upsert_global_vars` 输出 `variableCount` 与实际变量数/分布偶有出入；`gfb.xdp` 中 `rStartBtn` 的注释显示为“复位长按定时器”（FB 实例注释字段错位） | 追加 3 个 FB 实例后 `xdp_inspect_project` / `xdp_upsert_global_vars` | 统计/文档小错位，不影响工程 | 以 `stCode` 与工程内 GVT 为准 | 修正字段读取与统计 | 待修 |
 | MCP-014 | 2026-12-16 | `xdp_read_ladder_il` 只读 MAIN 模块，无法回读 LAD POU 内部梯形图；`xdp_inspect_project` 对 LAD POU 的 `sourceCode/code` 为空 | V2.0 含 `Motor1`/`Motor2` LAD POU 后 `inspect` 仅返回 `name/pouType/language`，回读 IL 只有 MAIN 652 行，不含两个 POU 的 28/26 行 | 无法用 MCP 校验 POU 内部内容，只能靠编译与 LAB 源 IL 对照 | LAB 源 IL 留档（`_work/pou/Motor1_il.txt`/`Motor2_il.txt`），编译 `pouResults` 校验 | `xdp_read_pou_ladder` 或给 `xdp_read_ladder_il` 加 `module`/`pou` 参数 | 待修 |
 | MCP-015 | 2026-12-16 | `xdp_compile_project` 对非 MAIN 模块错误只给 `AllLadNodesCheck`；`xdp_write_ladder_il` 报错行号与回读节点偶有偏移（`NodeNotPlaced`） | 改坏 `Motor1` 的 `DRVI` 操作数 → `ok=false, ladderCheck=AllLadNodesCheck`，无行号/节点提示 | 排查耗时 | 用 LAB 单模块复现逐步定位 | 返回模块名/行/节点/操作数诊断（见 `MCP能力边界与改进路线图.md` §5 P0.3） | 待修 |
+| MCP-017 | 2026-12-16 | 无记录页/工程信息读写工具；`prjinfo.xmd` 的 `ProjectAutherName/ProjectVersion/ProjectDesc/ProjectSerial` 在 MCP 保存后被重置默认；无法按 SOP 5.4 写创建日期/创建人/版本/修改记录 | 读取 `自动盖筒.xdp`：`Comment` 为默认空模板、`ProjectVersion=1.0.0`、作者空；手工补 `prjinfo.xmd` 后一保存即被覆盖 | SOP `[P246]-[P252]` 修改记录无法落地到“PLC1-记录”页 | 手工改 `plcinfo.xmd`（易被覆盖）/写 `Comment` 占位 | 新增 `xdp_get_project_record`/`xdp_set_project_record` + `inspect` 返回 `record/projectInfo` + 保存后保留 `prjinfo.xmd` 元数据 | **已修（2026-12-16 第三轮）** |
+| MCP-018 | 2026-12-16 | LAD POU 行注释插在 `LD` 行与 `OR` 并联支路行之间 → 模块 Ladder→IL 转换失败（`ladderToIlValid=false`），但 `xdp_compile_project` 只查 MAIN 仍报 `OK`，问题被掩盖到 `read_ladder_il(module=...)` 才暴露 | `Motor1` 在 `LD X6`/`OR HM31` 之间插注释 → 读回 `ladderToIlValid=false, nodes=76`；编译仍 `OK` | POU 内部逻辑不可校验；注释位置成隐形雷区 | 删掉夹在支路中间的注释并合并到上一行（`fix_motor1_comments.py`）；POU 注释只写在整条支路前的独立行 | `xdp_compile_project` 增加全模块 `ladderChecks`（已修）；`xdp_read_ladder_il(module=...)` 已可用（已修） | **已修（2026-12-16 第三轮）** |
+| MCP-019 | 2026-12-16 | `xdp_write_ladder_il` 整份重写仍会清空**该模块原有** type-25 行注释（含 POU 模块）；`xdp_read_ladder_il` 的 `ilCode` 已含 `;` 行，但只有第三轮才接受写回 | 写 MAIN IL（无 `;` 行）后 MAIN type-25 由 107→54、instlist 53→0；重写 Motor1 后 Motor1 注释 28→0 | 每次写都要把所有 `;` 行带上，否则丢注释 | 读出的 `ilCode` 原样写回（含 `;` 行）；或保留 ZIP 注入脚本兜底 | 提供 `preserveRowComments=true`/增量写入（未做）；文档已注明 | 待修（已可无损往返） |
+| MCP-020 | 2026-12-16 | `xdp_inspect_project` 的 `ladModules.commentRowCount` 初版把网格列分隔符 `;` 误当注释行（结果=行数）；后改为“行数−节点行数”，网格行数含末尾空行导致 +1 | `ladModules` 初版 `commentRowCount`=302/57/53；二版 54/27/27；终版 53/26/26 | 仅统计展示，不影响工程 | 以 XML 的 `,25,;` 计数为准 | 终版已按节点行数修正为 53/26/26 | **已修（2026-12-16 第三轮）** |
 
 ### 5.1 2026-12-16 第二轮（自动盖筒 V2.0 电机 POU 重构）补充结论
 
 - **本轮新增 5 条问题**（MCP-011~015）均已在 `MCP能力边界与改进路线图.md` 给出能力边界与 P0~P2 路线；其中 MCP-011 为“非 MAIN 行注释不支持”、MCP-012 为“IL 行注释写入丢”、MCP-013 为“LAD POU 只能 XML 移植”（均已用脚本绕行并写入 `build_v2_motor_pou.py`）。
 - **复现脚本**：`_work/pou/pou_comment_probe.py`（行注释破坏）、`_work/pou/ladpou_badrows.py`（LAD 模块真实校验证据）、`_work/pou/lad2_test.py`（2 个 LAD POU + MAIN 调用）、`_work/pou/probe_tbit.py`（ST/全局 FB 连接 T 位）、`_work/pou/motor_probe1~3.py`、`_work/pou/cmotor_test1.py`（C 运动/定时探针）。
+
+### 5.2 2026-12-16 第三轮（记录页 + LAD 模块读写 + 行注释往返）补充结论
+
+第三轮把 MCP 从“能生成”推进到“能读写记录页 + 能读写 LAD POU + 行注释可往返”，对应登记表 MCP-010/012/014/015/017/018/019 已修或部分修：
+
+- **新增工具**：`xdp_get_project_record` / `xdp_set_project_record`（读/写 PLC1“记录”页 `Comment`、`DComment`，以及 `prjinfo.xmd` 的 `ProjectAutherName/ProjectVersion/ProjectDesc/ProjectSerial/PLCProjectMesVersion`；支持 `appendComment/appendDComment` 追加）。`xdp_inspect_project` 现在返回 `record` 与 `projectInfo`。
+- **prjinfo.xmd 保留机制**：XDPPro 引擎保存时会把 `prjinfo.xmd` 重置为默认值（`ProjectVersion=1.0.0`、作者/描述/序列号空）。MCP 在 `OpenProjectInternal` 时快照这些字段、在 `SaveCurrentProject` 后写回，从而跨 `set_comments`/`write_ladder_il`/`compile` 等后续保存持久保留（实测 `ProjectAutherName=ZengGan`、`ProjectVersion=2.1.0` 在多次保存后仍在）。注意：`prjinfo.xmd` 的 `XDPProVer` 会被引擎改成当前版本，属正常。
+- **`xdp_read_ladder_il` / `xdp_write_ladder_il` 新增 `module` 参数**：默认 MAIN；可传 LAD POU 名（如 `Motor1`）或模块索引。`xdp_inspect_project` 新增 `ladModules`（`index/caption/rowCount/commentRowCount/isMain`）。实测两 POU 往返写入 `ladderToIlValid=true`、编译 `OK`。
+- **行注释写入**：`;` 行保留并落为 type-25（含逗号转义 `^*^`、XML 转义 `&lt;`/`&gt;`/`&amp;`）；读出→写回无损。
+- **编译校验覆盖全模块**：`xdp_compile_project` 新增 `ladderChecks: [{module,index,result,ok}]`，`ladderCheck` 取首个失败模块（如 `ErrLadderToIlTopology (Motor1)`）。负向测试：在 `Motor1` 的 `LD X6` 与 `OR HM31` 之间插注释 → `ok=false, ladderCheck="ErrLadderToIlTopology (Motor1)"`。
+- **CLI**：`--json-out <file>` 与 `--quiet` 支持 `cli <tool>` 与 `cli batch`；`--json-out` 写 UTF-8 无 BOM 的 JSON，`--quiet` 不打印 stdout。
+- **仍待修**：`xdp_upsert_lad_pou`（一键创建 LAD POU）未做，LAD POU 仍需 LAB+XML 移植或“先有模块再 `write_ladder_il(module=...)`”；`xdp_write_ladder_il` 仍是整份替换（不清除同工程其它模块的 POU/注释，但**会清空该模块原有的行注释**，需把 `;` 行写进 IL）；`ModuleData`/扩展模块组态仍无工具；错误诊断仍以模块级为主。
+- **本工程最终状态**：`自动盖筒.xdp` V2.1.0，MD5 `bfcaa4fcdf8dd62fa649711dfaf5148a`，size 27205；3 模块（MAIN 301 行/53 注释；Motor1 54 行/26 注释；Motor2 52 行/26 注释；instlist 53 注释）；编译 `ok=true, ladderCheck=OK, ladderChecks 3×OK, pouResults Motor1/Motor2 LAD true`；记录页含 V1.0.0（2026年12月15日，ZengGan）+ V2.1.0（2026年12月16日，ZengGan）两条修改记录。
+- **复现/验证脚本**：`_work/pou/final_verify.py`、`_work/pou/test_record_tools.py`、`_work/pou/test_pou_ladder.py`、`_work/pou/test_negative_laddercheck.py`、`_work/pou/test_cli_flags.py`、`_work/pou/fix_motor1_comments.py`、`_work/pou/update_record_text2.py`。
 
 ### 5.1 新问题记录模板（复制追加）
 

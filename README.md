@@ -26,7 +26,7 @@
 
 ```text
 AI Agent (Antigravity / Claude Code / Codex / Cursor)
- ├── MCP Server 1: xinje-xdppro (14 Tools, stdio JSON-RPC 2.0 + CLI)
+ ├── MCP Server 1: xinje-xdppro (16 Tools, stdio JSON-RPC 2.0 + CLI)
  │     └── XinjeXdp.Worker (net48 x86 isolated domain -> local XDPPro + arm-none-eabi-gcc)
  ├── MCP Server 2: xinje-touchwin (9 Tools, stdio JSON-RPC 2.0 + CLI)
  │     └── TxpContainer + WidgetBuilder (net8.0 -> local TouchWin panel INI & blank templates)
@@ -92,36 +92,46 @@ dotnet build XinjeAutomationMcp.sln -c Release
 # 3) 批量调用（推荐）：一次启动 worker，顺序执行多个工具
 #    calls.json: [{"tool":"xdp_compile_project","args":{"projectPath":"..."}}, ...]
 .\src\XinjeXdp.McpServer\bin\Release\net8.0\xinje-xdppro-mcp.exe cli batch "@calls.json" --pretty
+
+# 4) 大结果落盘：--json-out 写 UTF-8 JSON 文件，--quiet 不打印 stdout（cli 与 batch 都支持）
+.\src\XinjeXdp.McpServer\bin\Release\net8.0\xinje-xdppro-mcp.exe cli xdp_inspect_project "@inspect.json" --quiet --json-out out.json
+
+# 5) 按 SOP 写 PLC1“记录”页修改记录 + 工程信息（V1.0.0 / V2.1.0 日期、修改人、版本号、修改内容）
+.\src\XinjeXdp.McpServer\bin\Release\net8.0\xinje-xdppro-mcp.exe cli xdp_set_project_record "@record.json"
 ```
 
 > ⚠ **性能提示**：`cli <tool>` 每次都会启动新的 worker 进程并初始化 XDPPro 引擎（固定约 8~11s）；「修改→编译→回读→再改」的循环请改用 `cli batch`（或常驻 `serve`），验证切得越碎浪费越大。
 >
-> **已知坑与待修项**：见 [docs/MCP使用注意事项与效率复盘.md](docs/MCP使用注意事项与效率复盘.md)（写入顺序/行注释丢失、梯形图 IL 限制、ST/C POU 能力边界、MCP 待改进清单）。
+> **已知坑与待修项**：见 [docs/MCP使用注意事项与效率复盘.md](docs/MCP使用注意事项与效率复盘.md)（写入顺序/行注释位置与丢失规则、梯形图 IL 限制、记录页/`prjinfo.xmd` 保留机制、ST/C POU 能力边界、MCP-001~020 问题登记表）。其中 2026-12-16 第三轮已修：`xdp_get/set_project_record`、`xdp_read/write_ladder_il` 的 `module` 参数、`;` 行注释往返、全模块 `ladderChecks`、`--json-out`/`--quiet`。
+>
+> **写 LAD 行注释的硬约束**：type-25 注释行不可插在 `LD` 行与其 `OR`/`ORI` 并联支路行之间，否则该模块 Ladder→IL 转换失败（`ErrLadderToIlTopology`）；注释应写在整条支路前的独立行。
 >
 > **能力边界与改进路线图**：见 [docs/MCP能力边界与改进路线图.md](docs/MCP能力边界与改进路线图.md)（14 个工具能力/不能做什么、MAIN/LAD POU/ST/C 分项边界、性能实测、P0~P2 后续路线）。
 
 ---
 
-## 全部 MCP 工具清单（共 23 个工具）
+## 全部 MCP 工具清单（共 25 个工具）
 
-### 1. PLC 工具集（`xinje-xdppro`，14 个工具）
+### 1. PLC 工具集（`xinje-xdppro`，16 个工具）
 
 | 工具名 | 功能说明 |
 | :--- | :--- |
 | `xdp_doctor` | 检查本机 `XDPPro` 版本、零界面工作进程、指令集（607）、机型库（555）及 ARM GCC 状态 |
 | `xdp_list_models` | 检索信捷 PLC 机型并自动归一化后缀，返回 CPU 架构与 `D`/`HD`/`M`/`X`/`Y` 资源范围 |
 | `xdp_create_project` | 无界面新建指定机型的 `.xdp` 空白工程 |
-| `xdp_inspect_project` | 无界面打开 `.xdp` 解析机型、结构体、全局变量表、POU、主梯形图与软元件注释 |
+| `xdp_inspect_project` | 无界面打开 `.xdp` 解析机型、结构体、全局变量表、POU、主梯形图、软元件注释、`ladModules`、记录页 `record` 与工程信息 `projectInfo` |
 | `xdp_upsert_structs` | 新增或更新 IEC 用户结构体（`STRUCT`） |
 | `xdp_upsert_global_vars` | 新增或更新全局变量（支持 `keep: true` 掉电保持、`AT &HD` 映射与功能块实例） |
 | `xdp_upsert_c_pou` | 新增或更新 C 语言函数 / 功能块并调用 `arm-none-eabi-gcc` 交叉编译诊断 |
 | `xdp_upsert_st_pou` | 新增或更新 IEC 61131-3 `ST` 函数 / 功能块并执行 `STToC` + `ARM GCC` 双级编译 |
 | `xdp_delete_pou` | 按名称删除用户 POU |
-| `xdp_read_ladder_il` | 读取主程序图形梯形图为指令表（IL）及网格坐标 |
-| `xdp_write_ladder_il` | 将多分支信捷指令表原生布局写入主程序图形梯形图（含 `OR`/`ORB`/`ANB`/`MPS`/`MPP`/`TMR`） |
+| `xdp_read_ladder_il` | 读取图形梯形图为指令表（IL）及网格坐标；`module` 可选 MAIN（默认）/ LAD POU 名 / 模块索引；`ilCode` 含 `;` 行注释 |
+| `xdp_write_ladder_il` | 将多分支信捷指令表原生布局写入图形梯形图（默认 MAIN，`module` 可指定 LAD POU）；`;` 开头行写入 type-25 行注释（可无损往返读出的 IL）；含 `OR`/`ORB`/`ANB`/`MPS`/`MPP`/`TMR` |
 | `xdp_set_comments` | 批量写入软元件中文注释 |
-| `xdp_compile_project` | 执行全量规则检查、全部 C/ST POU 交叉编译及梯形图拓扑检查 |
-| `xdp_build_project` | 声明式一键全流程建包（创建 → 结构体 → 全局变量 → C/ST → 梯形图 → 注释 → 复开校验） |
+| `xdp_compile_project` | 执行全量规则检查、全部 C/ST POU 交叉编译及**全部 LAD 模块**梯形图拓扑检查（返回 `ladderCheck` 与逐模块 `ladderChecks`） |
+| `xdp_get_project_record` | 读取 PLC1“记录”页（日常工作记录 `comment`、下载信息 `dComment`）与 `prjinfo.xmd` 工程信息（作者/版本/描述/序列号） |
+| `xdp_set_project_record` | 写入 PLC1“记录”页与工程信息（`comment`/`dComment`/`appendComment`/`appendDComment`/`projectAuthor`/`projectVersion`/`projectDesc`/`projectSerial`），`prjinfo.xmd` 字段跨后续保存保留 |
+| `xdp_build_project` | 声明式一键全流程建包（创建 → 结构体 → 全局变量 → C/ST → 梯形图 → 注释 → 复开校验）；`mainLadderIl` 可含 `;` 行注释 |
 
 ### 2. TouchWin HMI 工具集（`xinje-touchwin`，9 个工具）
 

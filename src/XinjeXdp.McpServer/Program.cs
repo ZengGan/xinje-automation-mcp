@@ -48,6 +48,8 @@ public static class Program
             return await RunCliAsync(positional.Skip(1).ToArray(), explicitXdpDir, explicitWorker);
         }
 
+        // Note: --json-out / --quiet are parsed inside RunCliAsync / RunCliBatchAsync (they are kept in `positional`).
+
         if (positional.Count > 0 && (positional[0] == "--help" || positional[0] == "-h"))
         {
             PrintHelp();
@@ -65,8 +67,8 @@ public static class Program
         Console.WriteLine("xinje-xdppro-mcp - Zero-GUI Headless MCP Server for Xinje XDPPro PLC");
         Console.WriteLine("Usage:");
         Console.WriteLine("  xinje-xdppro-mcp [serve] [--xdp-dir <XDPProFolder>]");
-        Console.WriteLine("  xinje-xdppro-mcp cli <tool_name> [json_args | @args_file.json] [--xdp-dir <XDPProFolder>]");
-        Console.WriteLine("  xinje-xdppro-mcp cli batch [@calls_file.json | json] [--stop-on-error] [--pretty]");
+        Console.WriteLine("  xinje-xdppro-mcp cli <tool_name> [json_args | @args_file.json] [--xdp-dir <XDPProFolder>] [--json-out <file>] [--quiet]");
+        Console.WriteLine("  xinje-xdppro-mcp cli batch [@calls_file.json | json] [--stop-on-error] [--pretty] [--json-out <file>] [--quiet]");
         Console.WriteLine("  xinje-xdppro-mcp cli list-tools");
     }
 
@@ -77,11 +79,16 @@ public static class Program
     {
         bool stopOnError = false;
         bool pretty = false;
+        bool quiet = false;
+        string? jsonOut = null;
         string? payload = null;
-        foreach (string a in batchArgs)
+        for (int i = 0; i < batchArgs.Length; i++)
         {
+            string a = batchArgs[i];
             if (string.Equals(a, "--stop-on-error", StringComparison.OrdinalIgnoreCase)) stopOnError = true;
             else if (string.Equals(a, "--pretty", StringComparison.OrdinalIgnoreCase)) pretty = true;
+            else if (string.Equals(a, "--quiet", StringComparison.OrdinalIgnoreCase)) quiet = true;
+            else if (string.Equals(a, "--json-out", StringComparison.OrdinalIgnoreCase) && i + 1 < batchArgs.Length) jsonOut = batchArgs[++i];
             else payload ??= a;
         }
         if (payload == null)
@@ -189,7 +196,13 @@ public static class Program
                 ["results"] = results
             };
             var opts = pretty ? PrettyJsonOptions : WireJsonOptions;
-            Console.WriteLine(summary.ToJsonString(opts));
+            string outText = summary.ToJsonString(opts);
+            if (!string.IsNullOrEmpty(jsonOut))
+            {
+                try { await File.WriteAllTextAsync(jsonOut, outText, new UTF8Encoding(false)); }
+                catch (Exception ex) { Console.Error.WriteLine("Failed to write --json-out: " + ex.Message); return 2; }
+            }
+            if (!quiet) Console.WriteLine(outText);
             return failed == 0 ? 0 : 1;
         }
     }
@@ -203,6 +216,18 @@ public static class Program
             return 0;
         }
 
+        // Pull out CLI-only options before positional parsing.
+        bool quiet = false;
+        string? jsonOut = null;
+        var rest = new List<string>();
+        for (int i = 1; i < cliArgs.Length; i++)
+        {
+            string a = cliArgs[i];
+            if (string.Equals(a, "--quiet", StringComparison.OrdinalIgnoreCase)) quiet = true;
+            else if (string.Equals(a, "--json-out", StringComparison.OrdinalIgnoreCase) && i + 1 < cliArgs.Length) jsonOut = cliArgs[++i];
+            else rest.Add(a);
+        }
+
         string toolName = cliArgs[0];
         var tool = McpToolCatalog.FindTool(toolName);
         if (tool == null)
@@ -212,9 +237,9 @@ public static class Program
         }
 
         string rawJson = "{}";
-        if (cliArgs.Length >= 2)
+        if (rest.Count >= 1)
         {
-            string arg = cliArgs[1];
+            string arg = rest[0];
             if (arg.StartsWith('@'))
             {
                 string filePath = arg[1..];
@@ -229,7 +254,13 @@ public static class Program
         using var argDoc = JsonDocument.Parse(rawJson);
         using var worker = new WorkerClient(explicitXdpDir, explicitWorker);
         JsonElement result = await worker.CallAsync(tool.Action, argDoc.RootElement);
-        Console.WriteLine(JsonSerializer.Serialize(result, PrettyJsonOptions));
+        string outText = JsonSerializer.Serialize(result, PrettyJsonOptions);
+        if (!string.IsNullOrEmpty(jsonOut))
+        {
+            try { await File.WriteAllTextAsync(jsonOut, outText, new UTF8Encoding(false)); }
+            catch (Exception ex) { Console.Error.WriteLine("Failed to write --json-out: " + ex.Message); return 2; }
+        }
+        if (!quiet) Console.WriteLine(outText);
 
         bool ok = !result.TryGetProperty("ok", out var okProp) || okProp.ValueKind != JsonValueKind.False;
         return ok ? 0 : 1;

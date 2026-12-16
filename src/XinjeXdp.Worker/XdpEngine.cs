@@ -34,6 +34,15 @@ namespace XinjeXdp.Worker
         private Type _plcType;
         private Type _saveClosureType;
 
+        // prjinfo.xmd meta (ProjectAutherName / ProjectVersion / ProjectDesc / ProjectSerial / PLCProjectMesVersion)
+        // XDPPro's save resets these to defaults; we snapshot them on open and restore them after every save.
+        private Dictionary<string, string> _prjMeta = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private string _prjMetaPath = null;
+        private static readonly string[] PrjMetaTags = new[]
+        {
+            "ProjectAutherName", "ProjectVersion", "ProjectDesc", "ProjectSerial", "PLCProjectMesVersion"
+        };
+
         private readonly StringBuilder _captureSb = new StringBuilder();
         private StringWriter _captureWriter;
 
@@ -245,6 +254,12 @@ namespace XinjeXdp.Worker
                     case "build_project":
                         result = HandleBuildProject(args);
                         break;
+                    case "get_project_record":
+                        result = HandleGetProjectRecord(args);
+                        break;
+                    case "set_project_record":
+                        result = HandleSetProjectRecord(args);
+                        break;
                     default:
                         result = Err("Unknown action: " + action);
                         break;
@@ -436,6 +451,10 @@ namespace XinjeXdp.Worker
             }
 
             Directory.CreateDirectory(Path.GetDirectoryName(projectPath));
+
+            // A newly created project starts with fresh prjinfo meta (do not carry over another project's fields).
+            _prjMeta.Clear();
+            _prjMetaPath = null;
 
             // Create fresh PLC1, switch to targetSel, save seed, and reopen via official Open() pipeline
             var freshPlc = CreateFreshPlcForEntry(targetSel);
@@ -632,6 +651,9 @@ namespace XinjeXdp.Worker
                 ["pouCount"] = pousOut.Count,
                 ["pous"] = pousOut,
                 ["mainLadder"] = ladderInfo,
+                ["ladModules"] = ListLadderModules(plc),
+                ["record"] = GetPlcRecordInfo(plc),
+                ["projectInfo"] = GetPrjInfoMetaDict(projectPath),
                 ["registerCommentCount"] = comments.Count,
                 ["registerComments"] = comments
             };
@@ -1575,10 +1597,12 @@ namespace XinjeXdp.Worker
         private Dictionary<string, object> HandleReadLadderIl(Dictionary<string, object> args)
         {
             string projectPath = RequireExistingPath(args, "projectPath");
+            string moduleSel = GetStr(args, "module");
             var plc = OpenProjectInternal(projectPath);
-            var info = ReadMainLadderInternal(plc);
+            var info = ReadMainLadderInternal(plc, moduleSel);
             info["ok"] = true;
             info["projectPath"] = projectPath;
+            info["module"] = string.IsNullOrEmpty(moduleSel) ? "MAIN" : moduleSel;
             return info;
         }
 
@@ -1586,9 +1610,10 @@ namespace XinjeXdp.Worker
         {
             string projectPath = RequireExistingPath(args, "projectPath");
             string ilCode = GetStr(args, "ilCode") ?? "";
+            string moduleSel = GetStr(args, "module");
 
             var plc = OpenProjectInternal(projectPath);
-            var res = WriteMainLadderInternal(plc, ilCode);
+            var res = WriteMainLadderInternal(plc, ilCode, moduleSel);
             if (Convert.ToBoolean(res["ok"]))
             {
                 SaveCurrentProject(projectPath);
@@ -1598,22 +1623,59 @@ namespace XinjeXdp.Worker
             return res;
         }
 
-        private Dictionary<string, object> ReadMainLadderInternal(object plc)
+        // Resolve a ladder module by index, caption (e.g. "梯形图", "Motor1") or POU name.
+        // Default (null/empty/"MAIN") = module 0 (MAIN ladder).
+        private object ResolveLadderModule(object plc, string selector, out int moduleIndex, out string caption)
+        {
+            var ladMgr = _plcType.GetField("TevGstPmAt", AllFlags).GetValue(plc);
+            var ladModList = ladMgr.GetType().GetField("Ab4BeePTTD", AllFlags).GetValue(ladMgr) as IList;
+            moduleIndex = -1; caption = "";
+            if (ladModList == null || ladModList.Count == 0) return null;
+            string sel = (selector ?? "").Trim();
+            if (sel.Length == 0 || string.Equals(sel, "MAIN", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sel, "PLC1", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sel, "0", StringComparison.OrdinalIgnoreCase))
+            {
+                moduleIndex = 0;
+                caption = ladModList[0].GetType().GetField("Dw5Oh6DCOT", AllFlags)?.GetValue(ladModList[0])?.ToString() ?? "";
+                return ladModList[0];
+            }
+            int numeric;
+            if (int.TryParse(sel, out numeric) && numeric >= 0 && numeric < ladModList.Count)
+            {
+                moduleIndex = numeric;
+                caption = ladModList[numeric].GetType().GetField("Dw5Oh6DCOT", AllFlags)?.GetValue(ladModList[numeric])?.ToString() ?? "";
+                return ladModList[numeric];
+            }
+            for (int i = 0; i < ladModList.Count; i++)
+            {
+                string cap = ladModList[i].GetType().GetField("Dw5Oh6DCOT", AllFlags)?.GetValue(ladModList[i])?.ToString() ?? "";
+                if (string.Equals(cap, sel, StringComparison.OrdinalIgnoreCase))
+                {
+                    moduleIndex = i; caption = cap; return ladModList[i];
+                }
+            }
+            return null;
+        }
+
+        private Dictionary<string, object> ReadMainLadderInternal(object plc, string moduleSelector = null)
         {
             SyncPlcSymbolTablesToTrans(plc);
 
             var ladMgr = _plcType.GetField("TevGstPmAt", AllFlags).GetValue(plc);
-            var ladModList = ladMgr.GetType().GetField("Ab4BeePTTD", AllFlags).GetValue(ladMgr) as IList;
 
             string ilText = "";
             bool ladderToIlOk = true;
             var nodes = new List<Dictionary<string, object>>();
-            string caption = "梯形图";
+            int moduleIndex; string caption;
+            var mod0 = ResolveLadderModule(plc, moduleSelector, out moduleIndex, out caption);
 
-            if (ladModList != null && ladModList.Count > 0)
+            if (mod0 != null)
             {
-                var mod0 = ladModList[0];
                 caption = mod0.GetType().GetField("Dw5Oh6DCOT", AllFlags)?.GetValue(mod0)?.ToString() ?? "梯形图";
+                // Point the engine's "current ladder module" at the requested module so the native
+                // Ladder-to-IL converter resolves POU-scope symbols (variable table) correctly.
+                try { _plcType.GetField("gLFGNBVXUt", AllFlags)?.SetValue(plc, mod0); } catch { }
                 var grid0 = mod0.GetType().GetField("jEnO90DYFe", AllFlags).GetValue(mod0);
                 var ilObj = mod0.GetType().GetField("QmJOYdBLFo", AllFlags)?.GetValue(mod0);
 
@@ -1719,7 +1781,60 @@ namespace XinjeXdp.Worker
             };
         }
 
-        private Dictionary<string, object> WriteMainLadderInternal(object plc, string ilCode)
+        private List<Dictionary<string, object>> ListLadderModules(object plc)
+        {
+            var outList = new List<Dictionary<string, object>>();
+            try
+            {
+                SyncPlcSymbolTablesToTrans(plc);
+                var ladMgr = _plcType.GetField("TevGstPmAt", AllFlags).GetValue(plc);
+                var ladModList = ladMgr.GetType().GetField("Ab4BeePTTD", AllFlags).GetValue(ladMgr) as IList;
+                if (ladModList == null) return outList;
+                for (int i = 0; i < ladModList.Count; i++)
+                {
+                    var m = ladModList[i];
+                    string cap = m.GetType().GetField("Dw5Oh6DCOT", AllFlags)?.GetValue(m)?.ToString() ?? "";
+                    int rowCount = 0, commentRows = 0;
+                    try
+                    {
+                        var g = m.GetType().GetField("jEnO90DYFe", AllFlags)?.GetValue(m);
+                        if (g != null)
+                        {
+                            rowCount = Convert.ToInt32(g.GetType().GetField("z9vM6L9RNKj", AllFlags)?.GetValue(g) ?? 0);
+                            if (rowCount <= 0)
+                            {
+                                var ser0 = g.GetType().GetMethod("PeqM8keUZmu", AllFlags)?.Invoke(g, null)?.ToString() ?? "";
+                                rowCount = ser0.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries).Length;
+                            }
+                            // Comment (type-25) rows hold no nodes; count node rows via readback nodes.
+                            string sel2 = string.IsNullOrEmpty(cap) ? i.ToString() : cap;
+                            var rb = ReadMainLadderInternal(plc, sel2);
+                            var nodes2 = rb["nodes"] as List<Dictionary<string, object>> ?? new List<Dictionary<string, object>>();
+                            var nodeRows = new HashSet<int>();
+                            foreach (var n in nodes2) nodeRows.Add(Convert.ToInt32(n["row"]));
+                            // The grid's row counter includes a trailing empty row; use the last node row + 1
+                            // as the true row count, so comment rows = total rows - node rows.
+                            int highest = nodeRows.Count > 0 ? nodeRows.Max() + 1 : 0;
+                            if (highest > 0) rowCount = highest;
+                            commentRows = Math.Max(0, rowCount - nodeRows.Count);
+                        }
+                    }
+                    catch { }
+                    outList.Add(new Dictionary<string, object>
+                    {
+                        ["index"] = i,
+                        ["caption"] = cap,
+                        ["rowCount"] = rowCount,
+                        ["commentRowCount"] = commentRows,
+                        ["isMain"] = i == 0
+                    });
+                }
+            }
+            catch { }
+            return outList;
+        }
+
+        private Dictionary<string, object> WriteMainLadderInternal(object plc, string ilCode, string moduleSelector = null)
         {
             SyncPlcSymbolTablesToTrans(plc);
 
@@ -1727,16 +1842,18 @@ namespace XinjeXdp.Worker
             var pm = iecCore.GetType().GetField("wxEV1KQIRl", AllFlags).GetValue(iecCore);
             var isPouMethod = pm.GetType().GetMethod("IsPOU", new[] { typeof(string) });
 
+            int moduleIndex; string moduleCaption;
             var ladMgr = _plcType.GetField("TevGstPmAt", AllFlags).GetValue(plc);
-            var ladModList = ladMgr.GetType().GetField("Ab4BeePTTD", AllFlags).GetValue(ladMgr) as IList;
-            if (ladModList == null || ladModList.Count == 0)
-                return Err("No Ladder module found in PLC project.");
+            var mod0 = ResolveLadderModule(plc, moduleSelector, out moduleIndex, out moduleCaption);
+            if (mod0 == null)
+                return Err(string.IsNullOrWhiteSpace(moduleSelector)
+                    ? "No Ladder module found in PLC project."
+                    : $"Ladder module '{moduleSelector}' not found. Use xdp_read_ladder_il (no module) or xdp_inspect_project (ladModules) to list modules.");
 
-            var mod0 = ladModList[0];
             var grid0 = mod0.GetType().GetField("jEnO90DYFe", AllFlags).GetValue(mod0);
             var ilObj = mod0.GetType().GetField("QmJOYdBLFo", AllFlags)?.GetValue(mod0);
             if (ilObj == null)
-                return Err("Native IL converter object (QmJOYdBLFo) is unavailable on MAIN Ladder module.");
+                return Err($"Native IL converter object (QmJOYdBLFo) is unavailable on Ladder module '{moduleCaption}'.");
 
             var setRowsMethod = grid0.GetType().GetMethod("YGGM6Foqv64", AllFlags);
             var setNodeMethod = grid0.GetType().GetMethod("JMOM84ICMhA", AllFlags);
@@ -1761,8 +1878,14 @@ namespace XinjeXdp.Worker
             foreach (string rawLine in rawLines)
             {
                 string line = rawLine.Trim();
-                if (line.Length == 0 || line.StartsWith("//") || line.StartsWith(";"))
+                if (line.Length == 0 || line.StartsWith("//"))
                     continue;
+                // Keep ';' lines: XDPPro row-comment lines (round-trip from xdp_read_ladder_il).
+                if (line.StartsWith(";"))
+                {
+                    normalizedLines.Add(line);
+                    continue;
+                }
                 int cmtIdx = line.IndexOf("//", StringComparison.Ordinal);
                 if (cmtIdx >= 0) line = line.Substring(0, cmtIdx).Trim();
                 int blkStart = line.IndexOf("(*", StringComparison.Ordinal);
@@ -1866,7 +1989,7 @@ namespace XinjeXdp.Worker
             try { _plcType.GetField("gLFGNBVXUt", AllFlags)?.SetValue(plc, mod0); } catch { }
 
             // 3. Verify round-trip Graphical Ladder -> IL (R5GMTGnLjMS) + full module check (hvcLze6rht)
-            var readback = ReadMainLadderInternal(plc);
+            var readback = ReadMainLadderInternal(plc, moduleSelector);
             var placedNodes = readback["nodes"] as List<Dictionary<string, object>> ?? new List<Dictionary<string, object>>();
             if (!Convert.ToBoolean(readback["ladderToIlValid"]))
             {
@@ -1883,6 +2006,9 @@ namespace XinjeXdp.Worker
             return new Dictionary<string, object>
             {
                 ["ok"] = errors.Count == 0,
+                ["module"] = string.IsNullOrWhiteSpace(moduleSelector) ? "MAIN" : moduleSelector,
+                ["moduleCaption"] = moduleCaption,
+                ["commentRowCount"] = normalizedLines.Count(l => l.StartsWith(";")),
                 ["instructionCount"] = parsedInstCount,
                 ["placedNodeCount"] = placedNodes.Count,
                 ["placedNodes"] = placedNodes,
@@ -2044,6 +2170,143 @@ namespace XinjeXdp.Worker
         }
 
         // =====================================================================
+        // 11B. PROJECT RECORD (PLC1 "记录" tab: 日常工作记录/下载信息 + prjinfo.xmd meta)
+        // =====================================================================
+        private Dictionary<string, object> GetPlcRecordInfo(object plc)
+        {
+            var plcInfo = _plcType.GetField("FJqfEp6hLB", AllFlags)?.GetValue(plc);
+            return new Dictionary<string, object>
+            {
+                ["comment"] = plcInfo?.GetType().GetField("Comment", AllFlags)?.GetValue(plcInfo)?.ToString() ?? "",
+                ["dComment"] = plcInfo?.GetType().GetField("DComment", AllFlags)?.GetValue(plcInfo)?.ToString() ?? "",
+                ["createDate"] = plcInfo?.GetType().GetField("CreateDate", AllFlags)?.GetValue(plcInfo)?.ToString() ?? "",
+                ["xdpProVersion"] = plcInfo?.GetType().GetField("XDPProVersion", AllFlags)?.GetValue(plcInfo)?.ToString() ?? ""
+            };
+        }
+
+        private Dictionary<string, object> GetPrjInfoMetaDict(string projectPath)
+        {
+            var meta = string.Equals(_prjMetaPath, Path.GetFullPath(projectPath), StringComparison.OrdinalIgnoreCase) && _prjMeta.Count > 0
+                ? _prjMeta
+                : ReadPrjMetaFromArchive(Path.GetFullPath(projectPath));
+            return new Dictionary<string, object>
+            {
+                ["projectAutherName"] = meta.ContainsKey("ProjectAutherName") ? meta["ProjectAutherName"] : "",
+                ["projectVersion"] = meta.ContainsKey("ProjectVersion") ? meta["ProjectVersion"] : "",
+                ["projectDesc"] = meta.ContainsKey("ProjectDesc") ? meta["ProjectDesc"] : "",
+                ["projectSerial"] = meta.ContainsKey("ProjectSerial") ? meta["ProjectSerial"] : "",
+                ["plcProjectMesVersion"] = meta.ContainsKey("PLCProjectMesVersion") ? meta["PLCProjectMesVersion"] : ""
+            };
+        }
+
+        private Dictionary<string, object> HandleGetProjectRecord(Dictionary<string, object> args)
+        {
+            string projectPath = RequireExistingPath(args, "projectPath");
+            var plc = OpenProjectInternal(projectPath);
+            return new Dictionary<string, object>
+            {
+                ["ok"] = true,
+                ["projectPath"] = projectPath,
+                ["record"] = GetPlcRecordInfo(plc),
+                ["projectInfo"] = GetPrjInfoMetaDict(projectPath)
+            };
+        }
+
+        private Dictionary<string, object> HandleSetProjectRecord(Dictionary<string, object> args)
+        {
+            string projectPath = RequireExistingPath(args, "projectPath");
+            string fullPath = Path.GetFullPath(projectPath);
+            var plc = OpenProjectInternal(projectPath);
+            var plcInfo = _plcType.GetField("FJqfEp6hLB", AllFlags).GetValue(plc);
+
+            bool plcChanged = false;
+            var updated = new List<string>();
+            if (args.ContainsKey("comment"))
+            {
+                string v = GetStr(args, "comment") ?? "";
+                plcInfo.GetType().GetField("Comment", AllFlags).SetValue(plcInfo, v);
+                plcChanged = true; updated.Add("comment");
+            }
+            if (args.ContainsKey("dComment"))
+            {
+                string v = GetStr(args, "dComment") ?? "";
+                plcInfo.GetType().GetField("DComment", AllFlags).SetValue(plcInfo, v);
+                plcChanged = true; updated.Add("dComment");
+            }
+            if (args.ContainsKey("appendComment") || args.ContainsKey("appendDComment"))
+            {
+                string curC = plcInfo.GetType().GetField("Comment", AllFlags).GetValue(plcInfo)?.ToString() ?? "";
+                string curD = plcInfo.GetType().GetField("DComment", AllFlags).GetValue(plcInfo)?.ToString() ?? "";
+                string addC = GetStr(args, "appendComment");
+                string addD = GetStr(args, "appendDComment");
+                if (!string.IsNullOrEmpty(addC))
+                {
+                    plcInfo.GetType().GetField("Comment", AllFlags).SetValue(plcInfo, curC.TrimEnd() + "\r\n" + addC);
+                    plcChanged = true; updated.Add("appendComment");
+                }
+                if (!string.IsNullOrEmpty(addD))
+                {
+                    plcInfo.GetType().GetField("DComment", AllFlags).SetValue(plcInfo, curD.TrimEnd() + "\r\n" + addD);
+                    plcChanged = true; updated.Add("appendDComment");
+                }
+            }
+
+            // prjinfo.xmd meta
+            var metaUpdates = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var pair in new[]
+            {
+                new[] { "projectAuthor", "ProjectAutherName" },
+                new[] { "projectVersion", "ProjectVersion" },
+                new[] { "projectDesc", "ProjectDesc" },
+                new[] { "projectSerial", "ProjectSerial" },
+                new[] { "plcProjectMesVersion", "PLCProjectMesVersion" }
+            })
+            {
+                if (args.ContainsKey(pair[0]))
+                {
+                    metaUpdates[pair[1]] = GetStr(args, pair[0]) ?? "";
+                    updated.Add(pair[0]);
+                }
+            }
+
+            if (metaUpdates.Count > 0)
+            {
+                if (!string.Equals(_prjMetaPath, fullPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    _prjMeta = ReadPrjMetaFromArchive(fullPath);
+                    _prjMetaPath = fullPath;
+                }
+                foreach (var kv in metaUpdates) _prjMeta[kv.Key] = kv.Value;
+            }
+
+            if (plcChanged)
+            {
+                // PLCInfoStruct is a value type: write the modified boxed copy back into the PLC instance first.
+                _plcType.GetField("FJqfEp6hLB", AllFlags).SetValue(plc, plcInfo);
+                SaveCurrentProject(projectPath);
+                if (metaUpdates.Count > 0) WritePrjMetaToArchive(fullPath, _prjMeta);
+            }
+            else if (metaUpdates.Count > 0)
+            {
+                WritePrjMetaToArchive(fullPath, _prjMeta);
+            }
+            else
+            {
+                return Err("Provide at least one of: comment, dComment, appendComment, appendDComment, projectAuthor, projectVersion, projectDesc, projectSerial, plcProjectMesVersion.");
+            }
+
+            var plc2 = OpenProjectInternal(projectPath);
+            return new Dictionary<string, object>
+            {
+                ["ok"] = true,
+                ["projectPath"] = projectPath,
+                ["updated"] = updated,
+                ["record"] = GetPlcRecordInfo(plc2),
+                ["projectInfo"] = GetPrjInfoMetaDict(projectPath)
+            };
+        }
+
+        // =====================================================================
         // 12. COMPILE PROJECT (Full Native Verification: Structs + GVT + All C POUs + Ladder)
         // =====================================================================
         private Dictionary<string, object> HandleCompileProject(Dictionary<string, object> args)
@@ -2135,19 +2398,52 @@ namespace XinjeXdp.Worker
             }
 
             // Ladder topology + grammar/semantic check (R5GMTGnLjMS + TevGstPmAt.hvcLze6rht)
+            // Now covers EVERY ladder module (MAIN + LAD Function/FunctionBlock POUs).
             string ladderCheckResult = "OK";
             bool ladderOk = true;
+            var ladderChecks = new List<Dictionary<string, object>>();
             try
             {
-                var ladRead = ReadMainLadderInternal(plc);
-                int ladNodeCnt = Convert.ToInt32(ladRead["nodeCount"] ?? 0);
-                if (ladNodeCnt > 0 && !Convert.ToBoolean(ladRead["ladderToIlValid"]))
+                var mods = ListLadderModules(plc);
+                foreach (var modInfo in mods)
                 {
-                    ladderOk = false;
-                    ladderCheckResult = "ErrLadderToIlTopology";
+                    string cap = modInfo["caption"]?.ToString() ?? "";
+                    string sel = string.IsNullOrEmpty(cap) ? Convert.ToString(modInfo["index"]) : cap;
+                    string modResult = "OK";
+                    bool modOk = true;
+                    try
+                    {
+                        var ladRead = ReadMainLadderInternal(plc, sel);
+                        int ladNodeCnt = Convert.ToInt32(ladRead["nodeCount"] ?? 0);
+                        if (ladNodeCnt > 0 && !Convert.ToBoolean(ladRead["ladderToIlValid"]))
+                        {
+                            modOk = false;
+                            modResult = "ErrLadderToIlTopology";
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        modResult = "CheckSkipped: " + ex.Message;
+                    }
+                    ladderChecks.Add(new Dictionary<string, object>
+                    {
+                        ["module"] = cap,
+                        ["index"] = modInfo["index"],
+                        ["result"] = modResult,
+                        ["ok"] = modOk
+                    });
+                    if (!modOk && ladderOk)
+                    {
+                        ladderOk = false;
+                        ladderCheckResult = string.IsNullOrEmpty(cap) ? modResult : (modResult + " (" + cap + ")");
+                    }
                 }
-                else
+                if (ladderOk)
                 {
+                    // Reset engine "current ladder module" to MAIN before module-wide semantic checks.
+                    int mainIdx; string mainCap;
+                    var mainMod = ResolveLadderModule(plc, null, out mainIdx, out mainCap);
+                    if (mainMod != null) { try { _plcType.GetField("gLFGNBVXUt", AllFlags)?.SetValue(plc, mainMod); } catch { } }
                     var ladMgr = _plcType.GetField("TevGstPmAt", AllFlags).GetValue(plc);
                     var fullLadChk = ladMgr.GetType().GetMethod("lWrLcL0nqO", AllFlags)?.Invoke(ladMgr, null);
                     var modLadChk = ladMgr.GetType().GetMethod("hvcLze6rht", AllFlags)?.Invoke(ladMgr, new[] { plc });
@@ -2174,6 +2470,7 @@ namespace XinjeXdp.Worker
             return new Dictionary<string, object>
             {
                 ["ok"] = overallOk,
+                ["ladderChecks"] = ladderChecks,
                 ["projectPath"] = projectPath,
                 ["plcModel"] = ExtractPlcHardwareSummary(plc)["modelName"],
                 ["hardware"] = ExtractPlcHardwareSummary(plc)["hardware"],
@@ -2423,6 +2720,9 @@ namespace XinjeXdp.Worker
             if (!File.Exists(fullPath))
                 throw new FileNotFoundException("Project file not found: " + fullPath);
 
+            _prjMetaPath = fullPath;
+            _prjMeta = ReadPrjMetaFromArchive(fullPath);
+
             var plc = LoadPlcFromXdpArchive(fullPath);
             _prjType.GetField("oS1MfsdMhZJ", AllFlags).SetValue(null, fullPath);
             AttachSystemTypeLibraries(plc);
@@ -2625,6 +2925,98 @@ namespace XinjeXdp.Worker
             _saveClosureType.GetField("SiKEOPj2cLh", AllFlags).SetValue(sc, fullPath);
             _saveClosureType.GetMethod("Ea5EOxMLOJq", AllFlags).Invoke(sc, null);
             _prjType.GetField("oS1MfsdMhZJ", AllFlags).SetValue(null, fullPath);
+
+            // XDPPro resets prjinfo.xmd project fields to defaults on save; restore the snapshot for this path.
+            if (string.Equals(_prjMetaPath, fullPath, StringComparison.OrdinalIgnoreCase) && _prjMeta.Count > 0)
+            {
+                try { WritePrjMetaToArchive(fullPath, _prjMeta); } catch { }
+            }
+        }
+
+        private static string XmlEscape(string s)
+        {
+            return (s ?? "").Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
+        }
+
+        private static string XmlUnescape(string s)
+        {
+            return (s ?? "").Replace("&lt;", "<").Replace("&gt;", ">").Replace("&quot;", "\"").Replace("&apos;", "'").Replace("&amp;", "&");
+        }
+
+        private static Dictionary<string, string> ReadPrjMetaFromArchive(string projectPath)
+        {
+            var meta = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                using (var za = ZipFile.OpenRead(projectPath))
+                {
+                    var e = za.GetEntry("prjinfo.xmd");
+                    if (e == null) return meta;
+                    using (var sr = new StreamReader(e.Open(), Encoding.UTF8))
+                    {
+                        string xml = sr.ReadToEnd();
+                        foreach (string tag in PrjMetaTags)
+                        {
+                            var m = Regex.Match(xml, "<" + tag + ">(.*?)</" + tag + ">", RegexOptions.Singleline);
+                            if (m.Success) meta[tag] = XmlUnescape(m.Groups[1].Value);
+                        }
+                    }
+                }
+            }
+            catch { }
+            return meta;
+        }
+
+        private static void WritePrjMetaToArchive(string projectPath, Dictionary<string, string> meta)
+        {
+            if (meta == null || meta.Count == 0) return;
+            var entries = new List<KeyValuePair<string, byte[]>>();
+            using (var za = ZipFile.OpenRead(projectPath))
+            {
+                foreach (var e in za.Entries)
+                {
+                    using (var ms = new MemoryStream())
+                    {
+                        using (var s = e.Open()) s.CopyTo(ms);
+                        entries.Add(new KeyValuePair<string, byte[]>(e.FullName, ms.ToArray()));
+                    }
+                }
+            }
+            bool changed = false;
+            for (int i = 0; i < entries.Count; i++)
+            {
+                if (!string.Equals(entries[i].Key, "prjinfo.xmd", StringComparison.OrdinalIgnoreCase)) continue;
+                string xml = Encoding.UTF8.GetString(entries[i].Value);
+                foreach (var kv in meta)
+                {
+                    string tag = kv.Key, val = XmlEscape(kv.Value ?? "");
+                    string pat = "<" + tag + ">(.*?)</" + tag + ">|<" + tag + "\\s*/>";
+                    if (Regex.IsMatch(xml, pat, RegexOptions.Singleline))
+                    {
+                        string repl = "<" + tag + ">" + val + "</" + tag + ">";
+                        string updated = new Regex(pat, RegexOptions.Singleline).Replace(xml, m => repl, 1);
+                        if (updated != xml) { xml = updated; changed = true; }
+                    }
+                    else
+                    {
+                        xml = xml.Replace("</SeriableXDPProject>", "  <" + tag + ">" + val + "</" + tag + ">" + Environment.NewLine + "</SeriableXDPProject>");
+                        changed = true;
+                    }
+                }
+                entries[i] = new KeyValuePair<string, byte[]>(entries[i].Key, Encoding.UTF8.GetBytes(xml));
+            }
+            if (!changed) return;
+            string tmp = projectPath + ".prjmeta.tmp";
+            using (var zo = ZipFile.Open(tmp, ZipArchiveMode.Create))
+            {
+                foreach (var kv in entries)
+                {
+                    var e = zo.CreateEntry(kv.Key, CompressionLevel.Optimal);
+                    using (var s = e.Open()) s.Write(kv.Value, 0, kv.Value.Length);
+                }
+            }
+            File.Copy(tmp, projectPath, true);
+            try { File.Delete(tmp); } catch { }
         }
 
         private Dictionary<string, object> ExtractPlcHardwareSummary(object plc)

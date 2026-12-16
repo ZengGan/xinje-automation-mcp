@@ -48,7 +48,7 @@ public static class McpToolCatalog
             new(
                 "xdp_inspect_project",
                 "inspect_project",
-                "Headlessly open an existing .xdp project file and return its complete structured metadata: PLC model, CPU hardware arch, register ranges, user STRUCT definitions, Global Variable Tables (RETAIN flags, explicit register maps, anonymous HD allocations), IEC POUs (C/ST/LAD declarations and source code), MAIN Ladder IL instructions, and device register comments.",
+                "Headlessly open an existing .xdp project file and return its complete structured metadata: PLC model, CPU hardware arch, register ranges, user STRUCT definitions, Global Variable Tables (RETAIN flags, explicit register maps, anonymous HD allocations), IEC POUs (C/ST/LAD declarations and source code), MAIN Ladder IL instructions, all Ladder modules (`ladModules`: index/caption/rowCount/commentRowCount), the PLC1 `记录` tab (`record`: comment/dComment/createDate/xdpProVersion), `projectInfo` (prjinfo.xmd: projectAutherName/projectVersion/projectDesc/projectSerial/plcProjectMesVersion), and device register comments.",
                 Schema(new JsonObject
                 {
                     ["projectPath"] = Prop("string", "Absolute path to the .xdp project file to inspect.")
@@ -201,20 +201,22 @@ public static class McpToolCatalog
             new(
                 "xdp_read_ladder_il",
                 "read_ladder_il",
-                "Read the MAIN Ladder program (or named Ladder module) from an .xdp project as Xinje Instruction List (IL) text and graphical node coordinates.",
+                "Read a Ladder program from an .xdp project as Xinje Instruction List (IL) text and graphical node coordinates. Default = MAIN (`梯形图`); pass `module` = LAD POU name (e.g. `Motor1`) or module index to read a LAD Function/FunctionBlock POU. `;`-prefixed lines in `ilCode` are the row comments (type-25) exactly as stored, so read -> edit -> write round-trips row comments losslessly.",
                 Schema(new JsonObject
                 {
-                    ["projectPath"] = Prop("string", "Absolute path to the .xdp project file.")
+                    ["projectPath"] = Prop("string", "Absolute path to the .xdp project file."),
+                    ["module"] = Prop("string", "Optional ladder module: 'MAIN' (default), index ('0','1',...), or LAD module caption/POU name (e.g. 'Motor1').")
                 }, new[] { "projectPath" })
             ),
             new(
                 "xdp_write_ladder_il",
                 "write_ladder_il",
-                "Write full Xinje Instruction List (IL) code into the MAIN graphical Ladder module (`梯形图`) of an .xdp project using XDPPro's native multi-branch IL-to-Ladder layout engine. Supports all 607 Xinje instructions and arbitrary parallel/series branch topologies (`LD`, `LDI`, `LDP`, `LDF`, `AND`, `ANI`, `OR`, `ORI`, `ORB`, `ANB`, `MPS`, `MRD`, `MPP`, `LD>=`, `LD<`, `TMR T0 K50 K100`, `CNT`, `MOV`, `OUT`, `SET`, `RST`, and C/ST POU calls). Note: 2-operand `TMR T0 K50` is auto-normalized to `TMR T0 K50 K100` (100ms timebase; use `K10` for 10ms or `K1` for 1ms).",
+                "Write full Xinje Instruction List (IL) code into a graphical Ladder module (default MAIN `梯形图`; pass `module` for a LAD POU such as `Motor1`) of an .xdp project using XDPPro's native multi-branch IL-to-Ladder layout engine. Supports all 607 Xinje instructions and arbitrary parallel/series branch topologies (`LD`, `LDI`, `LDP`, `LDF`, `AND`, `ANI`, `OR`, `ORI`, `ORB`, `ANB`, `MPS`, `MRD`, `MPP`, `LD>=`, `LD<`, `TMR T0 K50 K100`, `CNT`, `MOV`, `OUT`, `SET`, `RST`, and C/ST POU calls). `;text` lines become type-25 row comments (round-trips `xdp_read_ladder_il` output; a literal ASCII comma becomes `^*^` as XDPPro requires; write comments only as standalone lines, not inline). Note: 2-operand `TMR T0 K50` is auto-normalized to `TMR T0 K50 K100` (100ms timebase; use `K10` for 10ms or `K1` for 1ms).",
                 Schema(new JsonObject
                 {
                     ["projectPath"] = Prop("string", "Absolute path to the .xdp project file."),
-                    ["ilCode"] = Prop("string", "Multi-line Xinje IL instructions (supports `OR`, `ORB`, `ANB`, `MPS/MRD/MPP`, `TMR`, `MOV`, POU calls).")
+                    ["ilCode"] = Prop("string", "Multi-line Xinje IL instructions (supports `OR`, `ORB`, `ANB`, `MPS/MRD/MPP`, `TMR`, `MOV`, POU calls). Prepend `;` lines to attach row comments."),
+                    ["module"] = Prop("string", "Optional ladder module: 'MAIN' (default), index ('0','1',...), or LAD module caption/POU name (e.g. 'Motor1').")
                 }, new[] { "projectPath", "ilCode" })
             ),
             new(
@@ -234,10 +236,37 @@ public static class McpToolCatalog
             new(
                 "xdp_compile_project",
                 "compile_project",
-                "Open an .xdp project headlessly and execute full native verification & cross-compilation across all user STRUCTs, Global Variable Tables, C POUs (ARM GCC), and MAIN Ladder logic, returning zero-error confirmation or detailed compiler diagnostics.",
+                "Open an .xdp project headlessly and execute full native verification & cross-compilation across all user STRUCTs, Global Variable Tables, C POUs (ARM GCC), ST POUs (STToC + ARM GCC) and EVERY Ladder module (MAIN + LAD Function/FunctionBlock POUs), returning zero-error confirmation or diagnostics. The result includes `ladderCheck` (first failing module, e.g. 'ErrLadderToIlTopology (Motor1)') and `ladderChecks` (per-module `{module,index,result,ok}`).",
                 Schema(new JsonObject
                 {
                     ["projectPath"] = Prop("string", "Absolute path to the .xdp project file.")
+                }, new[] { "projectPath" })
+            ),
+            new(
+                "xdp_get_project_record",
+                "get_project_record",
+                "Read the PLC1 `记录` tab content (日常工作记录 `comment` + 下载信息 `dComment` + CreateDate/XDPProVersion) and the project info fields from `prjinfo.xmd` (projectAutherName, projectVersion, projectDesc, projectSerial, plcProjectMesVersion).",
+                Schema(new JsonObject
+                {
+                    ["projectPath"] = Prop("string", "Absolute path to the .xdp project file.")
+                }, new[] { "projectPath" })
+            ),
+            new(
+                "xdp_set_project_record",
+                "set_project_record",
+                "Write the PLC1 `记录` tab content (日常工作记录 `comment`, 下载信息 `dComment`; `appendComment`/`appendDComment` append to existing text) and project info fields in `prjinfo.xmd` (`projectAuthor`, `projectVersion`, `projectDesc`, `projectSerial`, `plcProjectMesVersion`), then save. The prjinfo meta is preserved across later MCP saves. Use this to write the SOP modification record (日期/修改人/程序版本号/修改内容).",
+                Schema(new JsonObject
+                {
+                    ["projectPath"] = Prop("string", "Absolute path to the .xdp project file."),
+                    ["comment"] = Prop("string", "Full text of 日常工作记录 (PLC1 记录 tab)."),
+                    ["dComment"] = Prop("string", "Full text of 下载信息."),
+                    ["appendComment"] = Prop("string", "Append text to 日常工作记录 (with newline)."),
+                    ["appendDComment"] = Prop("string", "Append text to 下载信息 (with newline)."),
+                    ["projectAuthor"] = Prop("string", "ProjectAutherName in prjinfo.xmd (修改人/创建人)."),
+                    ["projectVersion"] = Prop("string", "ProjectVersion in prjinfo.xmd, e.g. '2.1.0'."),
+                    ["projectDesc"] = Prop("string", "ProjectDesc in prjinfo.xmd."),
+                    ["projectSerial"] = Prop("string", "ProjectSerial in prjinfo.xmd."),
+                    ["plcProjectMesVersion"] = Prop("string", "PLCProjectMesVersion in prjinfo.xmd (integer string, e.g. '2').")
                 }, new[] { "projectPath" })
             ),
             new(
