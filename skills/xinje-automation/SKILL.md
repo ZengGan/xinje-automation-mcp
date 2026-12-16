@@ -25,6 +25,7 @@ Before generating any project:
   - Xinje XD/XDH `TMR` takes 3 operands (`TMR T0 K50 K100`, where `K100` = 100ms timebase). `xdp_write_ladder_il` automatically normalizes 2-operand `TMR T0 K50` to `TMR T0 K50 K100`.
   - Prefer rising-edge start pulses (`LDP X0` / `ORP M0`) so manual stop (`ANI X1` / `ANI M1`) never immediately restarts if a software monitor bit stays `1`.
 - **Mandatory Verification**: Always confirm `xdp_compile_project` reports `ok: true`, `pouResults[*].compileSuccess: true`, and `ladderCheck: "OK"`.
+- **Batch Calls Instead of One-Shot CLI**: Every standalone `cli <tool>` pays ~8-11s worker/XDPPro bootstrap. For edit→compile→readback loops use `cli batch "@calls.json"` (or persistent `serve`); see `docs/MCP使用注意事项与效率复盘.md` for write-order side effects (ladder IL write drops type-25 comment rows / ModuleData), ST POU limits, and the pending MCP fix list.
 
 ## 3. Xinje TouchWin HMI Best Practices (`xinje-touchwin`)
 

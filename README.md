@@ -45,7 +45,7 @@ AI Agent (Antigravity / Claude Code / Codex / Cursor)
 
 ```powershell
 # 克隆后一键离线编译全套（PLC Worker + PLC MCP + HMI MCP）
-git clone https://github.com/jkdodin2003/xinje-automation-mcp.git
+git clone https://github.com/ZengGan/xinje-automation-mcp.git
 cd xinje-automation-mcp
 dotnet build XinjeAutomationMcp.sln -c Release
 ```
@@ -88,7 +88,17 @@ dotnet build XinjeAutomationMcp.sln -c Release
 .\src\XinjeXdp.McpServer\bin\Release\net8.0\xinje-xdppro-mcp.exe cli xdp_build_project "@examples/fountain_control/build_spec.json"
 .\src\XinjeXdp.McpServer\bin\Release\net8.0\xinje-xdppro-mcp.exe cli xdp_build_project "@examples/warehouse_management/build_spec.json"
 .\src\XinjeTouchWin.McpServer\bin\Release\net8.0\xinje-touchwin-mcp.exe cli tw_build_project "@examples/warehouse_management_hmi/build_spec.json"
+
+# 3) 批量调用（推荐）：一次启动 worker，顺序执行多个工具
+#    calls.json: [{"tool":"xdp_compile_project","args":{"projectPath":"..."}}, ...]
+.\src\XinjeXdp.McpServer\bin\Release\net8.0\xinje-xdppro-mcp.exe cli batch "@calls.json" --pretty
 ```
+
+> ⚠ **性能提示**：`cli <tool>` 每次都会启动新的 worker 进程并初始化 XDPPro 引擎（固定约 8~11s）；「修改→编译→回读→再改」的循环请改用 `cli batch`（或常驻 `serve`），验证切得越碎浪费越大。
+>
+> **已知坑与待修项**：见 [docs/MCP使用注意事项与效率复盘.md](docs/MCP使用注意事项与效率复盘.md)（写入顺序/行注释丢失、梯形图 IL 限制、ST/C POU 能力边界、MCP 待改进清单）。
+>
+> **能力边界与改进路线图**：见 [docs/MCP能力边界与改进路线图.md](docs/MCP能力边界与改进路线图.md)（14 个工具能力/不能做什么、MAIN/LAD POU/ST/C 分项边界、性能实测、P0~P2 后续路线）。
 
 ---
 

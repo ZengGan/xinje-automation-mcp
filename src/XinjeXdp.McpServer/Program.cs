@@ -43,6 +43,8 @@ public static class Program
 
         if (positional.Count > 0 && string.Equals(positional[0], "cli", StringComparison.OrdinalIgnoreCase))
         {
+            if (positional.Count > 1 && string.Equals(positional[1], "batch", StringComparison.OrdinalIgnoreCase))
+                return await RunCliBatchAsync(positional.Skip(2).ToArray(), explicitXdpDir, explicitWorker);
             return await RunCliAsync(positional.Skip(1).ToArray(), explicitXdpDir, explicitWorker);
         }
 
@@ -64,7 +66,132 @@ public static class Program
         Console.WriteLine("Usage:");
         Console.WriteLine("  xinje-xdppro-mcp [serve] [--xdp-dir <XDPProFolder>]");
         Console.WriteLine("  xinje-xdppro-mcp cli <tool_name> [json_args | @args_file.json] [--xdp-dir <XDPProFolder>]");
+        Console.WriteLine("  xinje-xdppro-mcp cli batch [@calls_file.json | json] [--stop-on-error] [--pretty]");
         Console.WriteLine("  xinje-xdppro-mcp cli list-tools");
+    }
+
+    // Batch mode: run many tool calls against a SINGLE long-lived worker process so the
+    // ~8-11s XDPPro engine bootstrap is paid once instead of once per call.
+    // Input: JSON array [{ "tool": "...", "args": {...} }, ...] or { "calls": [...] }.
+    private static async Task<int> RunCliBatchAsync(string[] batchArgs, string? explicitXdpDir, string? explicitWorker)
+    {
+        bool stopOnError = false;
+        bool pretty = false;
+        string? payload = null;
+        foreach (string a in batchArgs)
+        {
+            if (string.Equals(a, "--stop-on-error", StringComparison.OrdinalIgnoreCase)) stopOnError = true;
+            else if (string.Equals(a, "--pretty", StringComparison.OrdinalIgnoreCase)) pretty = true;
+            else payload ??= a;
+        }
+        if (payload == null)
+        {
+            Console.Error.WriteLine("Usage: xinje-xdppro-mcp cli batch [@calls_file.json | json] [--stop-on-error] [--pretty]");
+            return 2;
+        }
+
+        string rawJson = payload.StartsWith('@')
+            ? await File.ReadAllTextAsync(payload[1..], Encoding.UTF8)
+            : payload;
+
+        JsonDocument doc;
+        try { doc = JsonDocument.Parse(rawJson); }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("Invalid batch JSON: " + ex.Message);
+            return 2;
+        }
+
+        using (doc)
+        {
+            JsonElement callsElem;
+            if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                callsElem = doc.RootElement;
+            else if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                     doc.RootElement.TryGetProperty("calls", out var c) && c.ValueKind == JsonValueKind.Array)
+                callsElem = c;
+            else
+            {
+                Console.Error.WriteLine("Batch input must be a JSON array of calls or an object with a 'calls' array.");
+                return 2;
+            }
+
+            var results = new JsonArray();
+            var totalSw = System.Diagnostics.Stopwatch.StartNew();
+            int succeeded = 0, failed = 0;
+            using var worker = new WorkerClient(explicitXdpDir, explicitWorker);
+
+            foreach (JsonElement callElem in callsElem.EnumerateArray())
+            {
+                string toolName = callElem.ValueKind == JsonValueKind.Object && callElem.TryGetProperty("tool", out var tp)
+                    ? tp.GetString() ?? ""
+                    : "";
+                var tool = McpToolCatalog.FindTool(toolName);
+                JsonElement argsElem = callElem.ValueKind == JsonValueKind.Object && callElem.TryGetProperty("args", out var ap)
+                    ? ap
+                    : default;
+
+                var row = new JsonObject { ["tool"] = toolName };
+                if (tool == null)
+                {
+                    row["ok"] = false;
+                    row["error"] = $"Unknown tool '{toolName}'.";
+                    row["elapsedMs"] = 0;
+                    results.Add(row);
+                    failed++;
+                    if (stopOnError) break;
+                    continue;
+                }
+
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                JsonElement res;
+                try
+                {
+                    if (argsElem.ValueKind == JsonValueKind.Undefined)
+                    {
+                        using var emptyDoc = JsonDocument.Parse("{}");
+                        res = await worker.CallAsync(tool.Action, emptyDoc.RootElement);
+                    }
+                    else
+                    {
+                        res = await worker.CallAsync(tool.Action, argsElem);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    row["ok"] = false;
+                    row["error"] = ex.Message;
+                    row["elapsedMs"] = sw.ElapsedMilliseconds;
+                    results.Add(row);
+                    failed++;
+                    if (stopOnError) break;
+                    continue;
+                }
+                sw.Stop();
+
+                bool ok = !res.TryGetProperty("ok", out var okProp) || okProp.ValueKind != JsonValueKind.False;
+                row["ok"] = ok;
+                row["elapsedMs"] = sw.ElapsedMilliseconds;
+                row["result"] = JsonNode.Parse(res.GetRawText());
+                results.Add(row);
+                if (ok) succeeded++; else failed++;
+                if (!ok && stopOnError) break;
+            }
+
+            totalSw.Stop();
+            var summary = new JsonObject
+            {
+                ["ok"] = failed == 0,
+                ["total"] = results.Count,
+                ["succeeded"] = succeeded,
+                ["failed"] = failed,
+                ["elapsedMs"] = totalSw.ElapsedMilliseconds,
+                ["results"] = results
+            };
+            var opts = pretty ? PrettyJsonOptions : WireJsonOptions;
+            Console.WriteLine(summary.ToJsonString(opts));
+            return failed == 0 ? 0 : 1;
+        }
     }
 
     private static async Task<int> RunCliAsync(string[] cliArgs, string? explicitXdpDir, string? explicitWorker)
