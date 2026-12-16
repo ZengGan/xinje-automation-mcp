@@ -47,8 +47,8 @@
 
 ## 4. MCP 最新状态（`ZengGan/xinje-automation-mcp`）
 
-- 最新提交：`007c824`（feat: fast-edit toolkit、session project cache、lean inspect、row-comment guards、fast-edit skill）。
-- 之后还有一批**未提交**的边界修复（已构建并有干净构建产物，测试通过；下次对话第一件事建议提交推送）：`XdpEngine.cs` +122 行，修复/增强：
+- 最新提交：`1b23d46`（docs sync）；功能提交 `007c824`（fast-edit toolkit、session project cache、lean inspect、row-comment guards、fast-edit skill）、`12c0cd3`（tests + 边界修复）、`46ffae1`（README 测试章节）。
+- 边界修复（`12c0cd3`，`XdpEngine.cs` +122 行，已提交推送并经测试）：
   - 未知模块（`read_ladder_il`/`patch_ladder_il`）→ 明确报错 + 返回 `availableModules`（原静默返回 0 节点/“无匹配”）；
   - 空 IL 写（清空模块）→ 返回 `commentRowCount=0` + `note`、清网格（原 KeyNotFound 崩溃）；
   - `upsert_lad_pou`：`overwrite=false` 对已存在 POU 明确报错且不改 IL；重名 MAIN（`梯形图`）报错；名字长度/首字符校验；（修了 `ReadZipText` 路径分隔符查找 bug）；
@@ -63,11 +63,11 @@
   - 仍缺：`xdp_set_module_config`（组态写入）、LAD POU 形参、`xdp_diff_project`/`xdp_validate_project`、节点级错误定位、GVT 注释字段错位（MCP-006/016）。
 - 构建：`dotnet build XinjeAutomationMcp.sln -c Release --no-restore`（源在 `D:\AAAprojiect\信捷MCP测试\xinje-automation-mcp`；产物在 `src\XinjeXdp.McpServer\bin\Release\net8.0\xinje-xdppro-mcp.exe`，测试脚本默认找它）。
 - Git：仓库 `https://github.com/ZengGan/xinje-automation-mcp`，分支 `main`；本机 repo-local 代理 `http://127.0.0.1:7897`、凭据已在 Windows 凭据管理器（勿用 `git credential fill`；`git push` 可直接用，stderr 的 "To https://..." 是正常输出非失败）。
-- 测试（在 MCP 仓库 `tests/`）：`xdp_regression.py`（自建 fixture，**58 项全过**，约 3~4 min）、`xdp_smoke.py --project <xdp>`（复制工程冒烟，**11 项全过**）。详见 `tests/README.md`。
+- 测试（在 MCP 仓库 `tests/`，已提交并推送；工作区 `_work/perf/` 有副本）：`xdp_regression.py`（自建 fixture，**58 项全过**，约 3~4 min；`--keep` 保留临时工程）、`xdp_smoke.py --project <xdp>`（复制工程冒烟，**11 项全过**；任意 `.xdp` 可用）。详见 `tests/README.md`。最近一次实测：回归 58/58、冒烟 11/11（2026-12-16 20:4x，XDPPro 3.8.2，XD5-60T6）；重复验证：`repro_r1b.py` 读→写→编译 8 连跑 0 失败、`test_write_reliability2.py` 10 连跑 0 失败、`serve` 模式 4 项冒烟通过（tools/list 19、search/patch/record、退出码 0）。
 
 ## 5. 下个对话建议的第一批动作
 
-1. `git status` 看 MCP 仓库未提交的 `XdpEngine.cs` 改动；构建 + 跑 `python tests\xdp_smoke.py --project "D:\AAAprojiect\自动盖筒\自动盖筒.xdp"` 和 `python tests\xdp_regression.py`，全绿后 `git add -A && git commit && git push`。
+1. （已完成，可直接跳过）本轮末尾已提交并推送 `12c0cd3`/`46ffae1`/`1b23d46`；下次对话只需在改动 MCP 后重跑 `python tests\xdp_smoke.py --project "D:\AAAprojiect\自动盖筒\自动盖筒.xdp"` 与 `python tests\xdp_regression.py` 确认全绿。
 2. 要改本工程：读 `skills/xinje-xdp-fast-edit/SKILL.md`，按 Playbook 用 `search → patch(dryRun) → patch+compile → readback`；不要把整份 652 行 IL 重写当默认手段。
 3. 要补工艺：先向用户确认 §3 的 6 类输入，再按 `ARCHITECTURE.md` §7 + `IO_SPEC.md` 补 MAIN 的 STL 步序（或新 LAD POU），改完编译 + 记录页追加一条（日期/修改人/版本/内容）+ 快照。
 4. 若继续完善 MCP：优先级见 `docs/MCP能力边界与改进路线图.md` §5（写组态工具、`diff/validate`、节点级诊断、`rowComments` 结构化参数、LAD POU 形参）。
