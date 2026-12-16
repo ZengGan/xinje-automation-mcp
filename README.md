@@ -174,6 +174,17 @@ dotnet build XinjeAutomationMcp.sln -c Release
 
 ---
 
+## 回归测试（`tests/`）
+
+```powershell
+# 1) 自包含回归（自建 fixture 工程，58 项检查，约 3~4 分钟；不会动任何已有工程）
+python tests\xdp_regression.py
+# 2) 已有工程冒烟（复制后测试，原文件不动；11 项检查）
+python tests\xdp_smoke.py --project "D:\proj\设备.xdp"
+```
+
+覆盖：`read_ladder_il`/`write_ladder_il`（含 `module`、`includeNodes`、`;` 行注释往返与丢失告警、注释夹在 `LD`/`OR` 之间预检）、`patch_ladder_il`（dryRun/应用/次数/多替换/正则/无匹配/POU 模块）、`search_project`（scope/大小写/截断/非法正则）、`upsert_lad_pou`（建→填→overwrite=false→改类型→删→非法名/重名）、`compile_project`（逐模块 `ladderChecks`、破坏模块按名检出）、`inspect_project` 精简/全量、`get/set_project_record` 持久、会话缓存、空 IL 清模块、未知模块报错。详见 `tests/README.md`。**最近一次结果：回归 58/58、冒烟 11/11 通过（2026-12-16，XDPPro 3.8.2，XD5-60T6）。**
+
 ## 验证范围声明
 
 - 已在 Windows 11 + `XDPPro 3.8.2` + `TouchWin v2.E.10` 环境下完成全套离线编译与真软件验证：`warehouse_management.xdp`、`fountain_control.xdp` 在 `XDPPro.exe` 冷编译与打开零弹窗；`warehouse_management_hmi.txp` / `warehouse_management_hmi_ethernet.txp` 在 `TWinEx.exe` 直接打开进入首画面零弹窗。
